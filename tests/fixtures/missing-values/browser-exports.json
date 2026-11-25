@@ -1,0 +1,35 @@
+{
+  "date": "2026-11-25",
+  "application": "Beyond 20/20 Professional Browser",
+  "binary_sha256": "f9c2a065f6b7c110842f9f4f5eea492f7ff1969df50994e81f95cfe105230bae",
+  "export": "File > Save As > Comma Separated (*.csv), Standard Header checked, English language. Original file bytes are preserved in Windows-1252 encoding.",
+  "files": [
+    {
+      "input": "00060208.ivt",
+      "input_sha256": "c718ec9fe1a88b73dea032c9fd314c4450201d06676305fc53571d55b71f4a28",
+      "export": "00060208-browser.csv",
+      "sha256": "0c82ae15428a7f706c18ce22079e632bd52e9266ff78f5df8d78f10537edf205",
+      "selection": {"quantifier": 1, "age": 1},
+      "cells": 52,
+      "missing": 1
+    },
+    {
+      "input": "EDDTAB39.IVT",
+      "input_sha256": "5fee95730912cd8e6a40c87ea7e0dfcc1db77c59c817f005ac65f0a044ae307a",
+      "export": "EDDTAB39-browser.csv",
+      "sha256": "4dcb65aec2710475b2c7c09fdee5e1683957d81ac1c486ff3f059730c20dfb6e",
+      "selection": {"geography": 1, "number_and": 1},
+      "cells": 50,
+      "missing": 10
+    },
+    {
+      "input": "98100017.ivt",
+      "input_sha256": "47ffb2b43e083b83853c814467f0ca1c4fa09bffe2e0df7594f780108589de1c",
+      "export": "98100017-browser.csv",
+      "sha256": "66974353de1edd58dea5ba5719341959d32623db4d93e238160f86c8684a9434",
+      "selection": {"geography": 1},
+      "cells": 100,
+      "missing": 2
+    }
+  ]
+}

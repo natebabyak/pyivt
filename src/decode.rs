@@ -306,6 +306,9 @@ fn mapped_cell(lay: &Layout, coordinate: impl Fn(usize) -> usize) -> (usize, usi
     (entry, bit)
 }
 
+/// Status of a cell that a page mask marks missing without stating a reason.
+pub const UNSTATED_STATUS: i16 = -1;
+
 struct PageCells {
     vals: Vec<f64>,
     statuses: Vec<i16>,
@@ -471,8 +474,8 @@ fn decode_page_impl(
             _ => unreachable!(),
         }
     };
-    // Legacy masks record missingness without a legend reason (-1). Positive
-    // codes are reserved for explicit reasons in extended page records.
+    // A page mask records missingness without a legend reason. Positive codes
+    // are reserved for explicit reasons in extended page records.
     let mut codes = vec![0i16; PRES_BITS as usize];
     let mut notes = if keep_notes {
         vec![Vec::new(); PRES_BITS as usize]
@@ -546,16 +549,23 @@ fn decode_page_impl(
         if !trailer.is_empty() && trailer.len() < 256 {
             return Err(corrupt_record("truncated legacy missing-value bitmap"));
         }
-        // Without a mask every stored value is published, including zero.
-        if !trailer.is_empty() {
+        // Cells of a mode 3 table start out missing, so a stored zero is missing
+        // unless the mask publishes it. A page without a mask publishes none.
+        // In the other modes the mask marks missing cells, so without one every
+        // cell is published. See docs/investigations/missing-values.md.
+        if mode == 3 || !trailer.is_empty() {
             for (cell, code) in codes.iter_mut().enumerate() {
-                let bit = trailer[cell / 8] & (0x80 >> (cell % 8)) != 0;
+                let bit = trailer
+                    .get(cell / 8)
+                    .is_some_and(|byte| byte & (0x80 >> (cell % 8)) != 0);
                 let missing = if mode == 3 {
-                    scalar(cell) == 0.0 && !bit
+                    !bit && scalar(cell) == 0.0
                 } else {
                     bit
                 };
-                *code = if missing { -1 } else { 0 };
+                if missing {
+                    *code = UNSTATED_STATUS;
+                }
             }
         }
     }
@@ -1473,7 +1483,9 @@ mod tests {
         ] {
             let page = directory_page(&data, &directory, index, &lay, 3).unwrap();
             assert_eq!(page.vals[..2], [value, -value]);
-            assert_eq!(page.statuses[..2], [0, 0]);
+            // A blank entry has no mask, so mode 3 publishes none of its zeros.
+            let status = if value == 0.0 { UNSTATED_STATUS } else { 0 };
+            assert_eq!(page.statuses[..2], [status, status]);
             assert_eq!(lay.tuples()[..2], [vec![1], vec![2]]);
         }
         let error = directory_page(&data, &directory, 8194, &lay, 3)
@@ -1720,15 +1732,19 @@ mod tests {
         assert_eq!(cells.statuses[..2], [0, -1]);
         let cells = decode_page(&page, 0, &layout, page.len(), 1).unwrap();
         assert_eq!(cells.statuses[..2], [-1, 0]);
-        // A page without a mask publishes zeros regardless of the table's
-        // default policy. This also covers the zero-length short encoding.
+        // Without a mask, mode 3 publishes only nonzero values and the other
+        // modes publish everything. This also covers the zero-length short
+        // encoding, which stands for a blank directory entry.
         page.truncate(4100);
         page[2..4].copy_from_slice(&(PRES_BITS as u16).to_le_bytes());
-        let cells = decode_page(&page, 0, &layout, page.len(), 3).unwrap();
-        assert_eq!(cells.vals[..2], [0.0, 0.0]);
-        assert_eq!(cells.statuses[..2], [0, 0]);
-        let cells = decode_page(&[2, 1, 0, 0], 0, &layout, 4, 3).unwrap();
-        assert_eq!(cells.statuses[..2], [0, 0]);
+        page[6..8].copy_from_slice(&7i16.to_le_bytes());
+        for (mode, zero) in [(0, 0), (1, 0), (3, UNSTATED_STATUS)] {
+            let cells = decode_page(&page, 0, &layout, page.len(), mode).unwrap();
+            assert_eq!(cells.vals[..3], [0.0, 7.0, 0.0]);
+            assert_eq!(cells.statuses[..3], [zero, 0, zero]);
+            let cells = decode_page(&[2, 1, 0, 0], 0, &layout, 4, mode).unwrap();
+            assert_eq!(cells.statuses[..2], [zero, zero]);
+        }
     }
 
     #[test]

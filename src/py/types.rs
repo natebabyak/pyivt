@@ -273,11 +273,12 @@ impl From<CoreFootnote> for Footnote {
     }
 }
 
-/// A missing-value or status legend entry from IvtMetadata.missing_values.
+/// One missing-value entry from IvtMetadata.missing_values.
 ///
-/// The optional numeric code is the status code stored in the file's cells.
-/// The symbol and localized description explain the file-defined status. Attributes
-/// are read-only; instances cannot be constructed directly.
+/// The symbol and localized description match a row of the "Missing Values"
+/// table in Beyond 20/20's File Summary. The code is the entry's 1-based
+/// position in the legend, which the file's cells refer to. Attributes are
+/// read-only; instances cannot be constructed directly.
 ///
 /// ```python
 /// for missing in ivt.metadata.missing_values:
@@ -286,13 +287,13 @@ impl From<CoreFootnote> for Footnote {
 #[pyclass(name = "MissingValue", module = "pyivt")]
 #[derive(Clone)]
 pub struct MissingValue {
-    /// File-defined display symbol for this status.
+    /// Symbol that Beyond 20/20 displays in place of a missing value.
     #[pyo3(get)]
     pub symbol: String,
     /// English and French descriptions; either translation may be None.
     #[pyo3(get)]
     pub description: LocalizedText,
-    /// Numeric status code used by Arrow output, or None when unavailable.
+    /// 1-based legend position, or None when unavailable. Code 1 is the default.
     #[pyo3(get)]
     pub code: Option<i64>,
 }
@@ -454,8 +455,9 @@ impl IvtMetadata {
     #[getter]
     /// Product of declared dimension counts, or None when unavailable.
     ///
-    /// Includes all member combinations, rather than counting only numeric or
-    /// non-missing observations. The summary product saturates at 2**63 - 1.
+    /// Matches "Number of Datapoints" in Beyond 20/20's File Summary. Includes
+    /// all member combinations, so missing cells are counted too. The product
+    /// saturates at 2**63 - 1.
     fn number_of_datapoints(&self) -> Option<i64> {
         self.inner.lock().unwrap().number_of_datapoints
     }
@@ -535,11 +537,14 @@ impl IvtMetadata {
     }
 
     #[getter]
-    /// Status legend entries, loaded on first access and cached.
+    /// Missing-value legend, loaded on first access and cached.
     ///
-    /// Returns MissingValue entries linking numeric codes to symbols and
-    /// localized descriptions, or an empty list if none are found. Raises
-    /// pyivt.IvtError on loading errors. Per-cell statuses are not exported yet.
+    /// Returns the rows of the "Missing Values" table in Beyond 20/20's File
+    /// Summary: the kinds of missing value, not a count of missing cells. The
+    /// list is empty if missing values are not enabled for the table. If they
+    /// are enabled but the file stores no legend, it holds Beyond's built-in
+    /// "-" entry. Raises pyivt.IvtError on loading errors. Per-cell statuses
+    /// are not exported yet; a missing cell has a null value.
     fn missing_values(&self) -> PyResult<Vec<MissingValue>> {
         let mut guard = self.inner.lock().unwrap();
         let vals = guard.missing_values().map_err(map_ivt_err)?;
@@ -1132,15 +1137,6 @@ impl Ivt {
         let data = py
             .allow_threads(|| self.ensure_data())
             .map_err(map_ivt_err)?;
-        let legends = self
-            .metadata
-            .borrow(py)
-            .inner
-            .lock()
-            .unwrap()
-            .missing_values()
-            .map_err(map_ivt_err)?
-            .clone();
         let maps = py
             .allow_threads(|| {
                 let mut maps = self.maps.lock().unwrap();
@@ -1148,7 +1144,7 @@ impl Ivt {
                     *maps = Some(Arc::new(TidySchema::new(
                         &data,
                         &self.layout,
-                        &legends,
+                        &crate::metadata::status_legend(&data),
                         limit,
                     )?));
                 }

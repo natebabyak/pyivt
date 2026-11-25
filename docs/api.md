@@ -41,7 +41,7 @@ A test keeps this list and `__all__` in sync.
 | `Dimension` | class | One table axis from `IvtMetadata.dimensions`. |
 | `Geographies` | class | Parsed geography member fields from `IvtMetadata.geographies`. |
 | `Footnote` | class | One annotation legend entry from `IvtMetadata.footnotes`. |
-| `MissingValue` | class | One status legend entry from `IvtMetadata.missing_values`. |
+| `MissingValue` | class | One missing-value entry from `IvtMetadata.missing_values`. |
 | `LocalizedText` | class | English and French versions of one text field. |
 | `LocalizedLabels` | class | English and French label lists in member order. |
 | `IvtError` | exception | Base class for files that cannot be read. A `ValueError`. |
@@ -126,6 +126,10 @@ codes, then a nullable `float64` column named `value`. The schema metadata
 carries `pyivt.dimension_encoding=one_based_index` and `pyivt.table_id`.
 Each call builds a new table that the reader does not retain.
 
+A null `value` is a missing cell: one that Beyond 20/20 displays as a symbol
+such as `..` instead of a number. All missing cells look the same; the symbol is
+not exported. See [Missing values](#missing-values).
+
 The result plus one copy of the file must fit `max_memory_bytes`, an
 estimate in bytes that defaults to 2 GiB. Larger selections raise
 `ResourceLimitError`; raise the limit, or stream them with `iter_batches()`.
@@ -178,7 +182,7 @@ Loaded on first access and cached; these can raise `IvtError`:
 - `dimensions: list[Dimension]` in file order.
 - `geographies: Geographies`.
 - `footnotes: list[Footnote]` in legend order.
-- `missing_values: list[MissingValue]`.
+- `missing_values: list[MissingValue]` in legend order.
 
 ### `Dimension`
 
@@ -210,8 +214,29 @@ Parallel lists for the geographic axis: `member_id`, `geo_label`
 
 ### `MissingValue`
 
-`symbol`, `description` (`LocalizedText`) and `code` (`None` when the file
-has no code).
+`symbol`, `description` (`LocalizedText`) and `code` (the 1-based legend
+position, or `None` when there is none).
+
+### Missing values
+
+`missing_values` has the same symbols and descriptions as the "Missing Values"
+table in Beyond 20/20's File Summary:
+
+- It is empty if missing values are not enabled for the table.
+- If they are enabled but the file stores no legend, it holds one entry, Beyond's
+  built-in `-`, "Default Missing Value".
+- It lists kinds of missing value, including ones that no cell uses. Like the
+  File Summary, it does not count missing cells.
+
+`number_of_datapoints` is the File Summary's "Number of Datapoints": every
+member combination, missing cells included. It equals the row count of a full
+`to_arrow()`. The number of missing cells is `table["value"].null_count`; the
+File Summary has no such figure.
+
+Entry 1 is the default. Beyond shows it for a missing cell whose reason the file
+does not state, which can happen in tables of any age. A cell whose status is
+not in the legend has no symbol, and Beyond cannot display it; pyivt still
+exports a null. See [the evidence](investigations/missing-values.md).
 
 ### `LocalizedText` and `LocalizedLabels`
 
@@ -313,7 +338,8 @@ marked **Breaking** in the changelog with migration steps.
 
 ## Planned
 
-Per-cell statuses and footnotes are not in the public exports yet. The aim
+Per-cell statuses and footnotes are not in the public exports yet, so a null
+`value` does not say which `missing_values` entry applies. The aim
 is for everything Beyond 20/20 shows for a table to be reachable from pyivt;
 the shape of that API is still being designed, so these parts can change
 before 0.1.0.

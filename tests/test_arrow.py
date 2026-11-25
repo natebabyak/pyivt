@@ -18,6 +18,9 @@ from arrow_helpers import expanded_table, plain_table
 ROOT = Path(__file__).resolve().parent.parent
 DATA_DIR = ROOT / "data"
 EXPECTED_DIR = ROOT / "tests" / "expected"
+_UNSTATED_CELLS = {
+    "cf698c42fbb1ae18e0527fe167a5e269fe4ad8064ffaf564f67d2aed6669460c": 964,
+}
 _CANIVT_MISSING_DGUID_FIXTURE = (
     "ac8356156f994c45bf464eed0e0cf114e48ccdadf23b00bb65bea8c546ffa99b"
 )
@@ -165,9 +168,18 @@ def test_expanded_batches_match_expected(ivt_path: Path) -> None:
     assert actual["value"].type == pa.float64()
     # The native export preserves all declared member fields, including both
     # languages and codes. canivt projects/renames a subset of those fields.
+    # canivt has no symbol for a cell whose reason the file does not state, and
+    # reads the zeros of a mask-free page as values. Beyond shows both as the
+    # default missing value; test_missing_values.py covers those cells.
+    unstated = pc.equal(actual["status_code"], pa.scalar(-1, pa.int64()))
+    count = pc.sum(unstated).as_py() or 0
+    assert count == _UNSTATED_CELLS.get(ivt_path.stem, 0)
+    canivt_values = expected["value"].filter(unstated)
+    assert all(value in (None, 0) for value in canivt_values.to_pylist())
+    stated = pc.invert(unstated)
     for name in ("value", "symbol", "status"):
-        reference = expected[name].cast(actual[name].type)
-        assert actual[name].equals(reference), f"Column {name!r} differs"
+        reference = expected[name].cast(actual[name].type).filter(stated)
+        assert actual[name].filter(stated).equals(reference), f"Column {name!r} differs"
     projection = _canivt_projection(ivt)
     for name in set(expected.column_names) - {"value", "symbol", "status"}:
         assert name in projection, f"No explicit oracle mapping for {name!r}"

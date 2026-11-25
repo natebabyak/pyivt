@@ -119,6 +119,10 @@ impl TimeSeriesInfo {
     }
 }
 
+/// Legend code of the default missing value. Beyond displays a cell whose
+/// reason is not stated as this entry.
+pub const DEFAULT_STATUS_CODE: i64 = 1;
+
 #[derive(Debug, Clone)]
 pub struct MissingValue {
     pub symbol: String,
@@ -524,6 +528,17 @@ fn normalize_notes_text(text: &str) -> Option<String> {
         .collect();
     let text = lines.join("\n").trim().to_string();
     (!text.is_empty()).then_some(text)
+}
+
+/// Whether the table supports missing values, or `None` without usable settings.
+///
+/// Mode 0 is Beyond's "Missing Values Not Enabled". Modes 1 and 3 enable them.
+fn missing_values_enabled(data: &[u8]) -> Option<bool> {
+    match u16(&table_settings(data)?, 6) {
+        0 => Some(false),
+        1 | 3 => Some(true),
+        _ => None,
+    }
 }
 
 /// Decoded table settings: a 4-byte component header and 32 payload bytes.
@@ -994,8 +1009,38 @@ fn status_legend_dir(data: &[u8], slot: usize) -> Vec<(u32, u16)> {
     entries
 }
 
+/// The File Summary "Missing Values" table.
+///
+/// Beyond leaves the table out when missing values are not enabled. Without
+/// usable settings, only a legend stored in the file is reported.
 fn missing_values(data: &[u8]) -> Vec<MissingValue> {
-    legend_values(data, HDR_STATUS_LEGEND, true)
+    match missing_values_enabled(data) {
+        Some(true) => status_legend(data),
+        Some(false) => Vec::new(),
+        None => legend_values(data, HDR_STATUS_LEGEND, true),
+    }
+}
+
+/// The legend that cell statuses refer to: status `n` is the entry with code
+/// `n`. Unlike `missing_values`, it does not depend on the table settings,
+/// because Beyond labels missing cells even when its File Summary has no table.
+///
+/// A file without a stored legend gets Beyond's built-in default entry, string
+/// 5597 in Bres.ini. See docs/investigations/missing-values.md.
+pub fn status_legend(data: &[u8]) -> Vec<MissingValue> {
+    let stored = crate::header::slot_offset(data, HDR_STATUS_LEGEND)
+        .is_some_and(|slot| u32(data, slot) != 0 && u32(data, slot + 8) != 0);
+    if stored {
+        return legend_values(data, HDR_STATUS_LEGEND, true);
+    }
+    vec![MissingValue {
+        symbol: "-".into(),
+        description: LocalizedText {
+            en: Some("Default Missing Value".into()),
+            fr: Some("Valeur manquante par défaut".into()),
+        },
+        code: Some(DEFAULT_STATUS_CODE),
+    }]
 }
 
 fn legend_values(data: &[u8], slot: usize, trim_short_period: bool) -> Vec<MissingValue> {
@@ -1423,7 +1468,7 @@ fn missing_values_from_source(source: &IvtSource) -> Result<Vec<MissingValue>, I
     if let Some(data) = source.as_memory_slice() {
         return Ok(missing_values(data));
     }
-    let catalog = metadata_catalog(source, false, false, &[HDR_STATUS_LEGEND], false)?;
+    let catalog = metadata_catalog(source, true, false, &[HDR_STATUS_LEGEND], false)?;
     Ok(missing_values(&catalog))
 }
 
