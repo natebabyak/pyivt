@@ -526,11 +526,14 @@ fn normalize_notes_text(text: &str) -> Option<String> {
     (!text.is_empty()).then_some(text)
 }
 
-fn parse_time_series(data: &[u8]) -> Option<TimeSeriesInfo> {
+/// Decoded table settings: a 4-byte component header and 32 payload bytes.
+fn table_settings(data: &[u8]) -> Option<Vec<u8>> {
     let decoded = crate::decode::decompress_component(master_record(data, 2)?).ok()?;
-    if decoded.get(..4) != Some(&[1, 1, 32, 0]) {
-        return None;
-    }
+    (decoded.get(..4) == Some(&[1, 1, 32, 0])).then_some(decoded)
+}
+
+fn parse_time_series(data: &[u8]) -> Option<TimeSeriesInfo> {
+    let decoded = table_settings(data)?;
     let rate = u16(&decoded, 10);
     let frequency = match rate {
         1 => Some(Frequency::Annual),
@@ -560,10 +563,16 @@ fn dimension_type_for(d: &DimDesc) -> DimensionType {
     DimensionType::Normal
 }
 
-fn read_only_flag(data: &[u8]) -> bool {
-    master_record(data, 2)
-        .and_then(|raw| crate::decode::decompress_component(raw).ok())
-        .is_some_and(|record| record.get(..4) == Some(&[1, 1, 32, 0]) && u16(&record, 6) & 1 != 0)
+/// Beyond's table lock, or `None` without a usable table settings record.
+///
+/// Brwpro.exe 0x1402328bc reads the table flags word at payload +0x18. Bit 0
+/// is the lock; bits 1..=3 are other flags, and the rest are reserved. The
+/// missing-value mode is a separate word at payload +2. See
+/// docs/investigations/read-only-flag.md.
+fn read_only_flag(data: &[u8]) -> Option<bool> {
+    const TABLE_FLAGS: usize = 4 + 0x18;
+    const LOCKED: u16 = 1;
+    Some(u16(&table_settings(data)?, TABLE_FLAGS) & LOCKED != 0)
 }
 
 fn parse_table_identity(data: &[u8]) -> HashMap<&'static str, Option<String>> {
@@ -1214,7 +1223,7 @@ fn build_metadata_memory(
         frequency,
         start_date,
         end_date,
-        read_only: Some(read_only_flag(data)),
+        read_only: read_only_flag(data),
         source,
         desc,
         metadata_image: None,

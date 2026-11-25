@@ -169,7 +169,9 @@ Available after `open()`: `product_id`, `title`, `universe`, `notes`,
 `version` (the IVT format version, not pyivt's), `signature`, `author`,
 `category`, `keywords`, `number_of_datapoints`, `frequency`
 (`"monthly"`, `"quarterly"`, `"semi_annual"`, `"annual"` or `None`),
-`start_date`, `end_date` (ISO date strings) and `read_only`.
+`start_date`, `end_date` (ISO date strings) and `read_only` (the table lock
+stored in the file, or `None` if the file has no usable table settings;
+filesystem permissions are ignored).
 
 Loaded on first access and cached; these can raise `IvtError`:
 

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `IvtMetadata.read_only` reports the table lock that Beyond 20/20 shows as "Read-Only". It used to report the missing-value mode, so it was wrong for locked tables with mode 0 and unlocked tables with mode 1 or 3. It is `None`, not `False`, when the table settings record is missing or malformed.
+
 ## [0.0.11] - 2026-11-15
 
 ### Changed
