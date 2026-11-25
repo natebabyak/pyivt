@@ -280,7 +280,10 @@ class IvtMetadata:
         """Time-series end date as an ISO date string, or None when unavailable."""
     @property
     def read_only(self) -> bool | None:
-        """File's stored read-only flag, or None; does not report filesystem permissions."""
+        """Whether the table is locked (Beyond's "Read-Only"), or None if not stored.
+
+        This is the lock stored in the file. Filesystem permissions are ignored.
+        """
     @property
     def dimensions(self) -> list[Dimension]:
         """Dimensions in file order, loaded on first access and cached.

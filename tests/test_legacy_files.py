@@ -82,6 +82,10 @@ def test_real_v2_path_bytes_metadata_members_and_every_value(entry):
         rows = list(csv.DictReader(source))
     file, memory = pyivt.open(path), pyivt.open(data)
     assert _metadata(file) == _metadata(memory)
+    # Beyond File Summary "Read-Only:". Five of these tables are locked with
+    # missing-value mode 0, and EMPLOY1 is unlocked with mode 3.
+    assert file.metadata.read_only is entry["file_summary_read_only"]
+    assert memory.metadata.read_only is entry["file_summary_read_only"]
     assert [d.items for d in file.metadata.dimensions] == oracle_meta[
         "dimension_counts"
     ]

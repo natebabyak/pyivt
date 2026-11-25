@@ -485,7 +485,9 @@ impl IvtMetadata {
     }
 
     #[getter]
-    /// File's stored read-only flag, or None; does not report filesystem permissions.
+    /// Whether the table is locked (Beyond's "Read-Only"), or None if not stored.
+    ///
+    /// This is the lock stored in the file. Filesystem permissions are ignored.
     fn read_only(&self) -> Option<bool> {
         self.inner.lock().unwrap().read_only
     }

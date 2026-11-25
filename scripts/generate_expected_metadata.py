@@ -434,6 +434,10 @@ def parse_time_series(
 
 
 def build_ivt_summary(beyond: Beyond, ivt_path: Path) -> IvtMetadata:
+    # File Summary also reports "Read-Only: Yes" for an unlocked table in a file
+    # the OS marks read-only, which would hide the stored lock flag.
+    if not os.access(ivt_path, os.W_OK):
+        raise ValueError(f"IVT must be writable to capture its lock: {ivt_path}")
     english_summary, french_summary = beyond.summaries(ivt_path)
     file_stats = ivt_path.stat()
 

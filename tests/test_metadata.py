@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import stat
 import struct
 from datetime import UTC, date, datetime
 from math import prod
@@ -562,6 +563,38 @@ def test_frequency_absent_or_malformed_is_none(metadata_bytes):
         assert meta.frequency is None
         assert meta.start_date is None
         assert meta.end_date is None
+
+
+@pytest.mark.parametrize("compressed", [False, True])
+@pytest.mark.parametrize("missing_mode", [0, 1, 3])
+@pytest.mark.parametrize(
+    "flags, locked",
+    [(0, False), (1, True), (0xFFFE, False), (0xFFFF, True)],
+)
+def test_read_only_is_the_lock_flag_not_the_missing_value_mode(
+    metadata_bytes, tmp_path, flags, locked, missing_mode, compressed
+):
+    # Table settings payload: missing-value mode at +2, table flags at +0x18.
+    settings = bytearray(_text_record(bytes(32)))
+    struct.pack_into("<H", settings, 4 + 2, missing_mode)
+    struct.pack_into("<H", settings, 4 + 0x18, flags)
+    record = _zero_suppress(settings) if compressed else bytes(settings)
+    data = _replace_records(metadata_bytes, 544, {2: record})
+    path = tmp_path / "locked.ivt"
+    path.write_bytes(data)
+    # Beyond's File Summary also says Yes for a file the OS marks read-only.
+    path.chmod(stat.S_IREAD)
+    try:
+        for source in (data, path):
+            assert open_ivt(source).metadata.read_only is locked
+    finally:
+        path.chmod(stat.S_IREAD | stat.S_IWRITE)
+
+
+def test_read_only_absent_or_malformed_is_none(metadata_bytes):
+    for record in (b"", _text_record(b"short"), _text_record(bytes(32))[:-1]):
+        data = _replace_records(metadata_bytes, 544, {2: record})
+        assert open_ivt(data).metadata.read_only is None
 
 
 @pytest.mark.parametrize("missing_language", ["en", "fr"])
