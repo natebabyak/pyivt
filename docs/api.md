@@ -5,18 +5,21 @@ Anything not listed here is private.
 
 ## Quick start
 
+The examples on this page use the 2021 Census table
+[98100001](https://www150.statcan.gc.ca/n1/en/tbl/b2020/98100001.zip).
+
 ```python
 import pyivt
 import pyarrow.parquet as pq
 
-ivt = pyivt.open("table.ivt")  # a path, bytes, a binary file, or a StatCan ZIP
+ivt = pyivt.open("98100001.zip")  # a path, bytes, a binary file, or a StatCan ZIP
 meta = ivt.metadata
 print(meta.title.en, [(dim.slug, dim.items) for dim in meta.dimensions])
 
 table = ivt.to_arrow()  # one row per cell: 1-based member codes and `value`
 members = ivt.to_member_table()  # labels and native attributes for each code
-pq.write_table(table, "table.parquet")
-pq.write_table(members, "table.members.parquet")
+pq.write_table(table, "98100001.parquet")
+pq.write_table(members, "98100001.members.parquet")
 
 # Select by dimension slug: an int fixes a dimension, a list keeps a subset.
 subset = ivt.to_arrow(select={"geography": 1, meta.dimensions[1].slug: [1, 2]})
@@ -69,13 +72,25 @@ type stubs, and can change or disappear in any release.
 
 The contents may be an IVT file or a ZIP archive. A ZIP with exactly one
 `.ivt` member opens it automatically. For an archive with several, pass the
-exact, case-sensitive member name as `member`. Passing `member` for a source
-that is not a ZIP raises `ValueError`.
+exact, case-sensitive member name as `member`, for example
+`pyivt.open("tables.zip", member="folder/table.ivt")`. Passing `member` for a
+source that is not a ZIP raises `ValueError`. ZIP tables are streamed to a
+private temporary file, which is removed when the reader and its metadata are
+released.
+
+Container versions 2 and 4 are supported. Version 2 includes historical survey,
+agriculture and Business Patterns tables; the
+[verification report](investigations/older-ivt-support.md) lists the tested
+files. Version 3 raises `UnsupportedFormatError`, because no real sample was
+found to test against.
 
 `open()` parses the summary metadata. Cell values are decoded only by the
 export methods. Immutable `bytes` are shared with the reader; mutable
 contents are copied once. A reader opened from a path reads the file again
 for each export, so keep it in place and unchanged while you use the reader.
+Exports from a path memory-map the file, so a selection reads only the pages it
+needs. On Unix, truncating a mapped file ends the process. Set `PYIVT_MMAP=0` to
+read the whole file into memory instead.
 
 Raises `TypeError` for an unsupported source type, `OSError` when the path
 cannot be read, `ValueError` for a bad ZIP or `member`, and an
@@ -108,8 +123,9 @@ An unknown slug, an unknown or duplicate code, or a non-integer code raises
 raises `TypeError`.
 
 ```python
-ivt.to_arrow(select={"geography": 2, "census_year": [1, 2]})
-ivt.to_member_table(select={"geography": 2, "census_year": [1, 2]})
+selection = {"geography": 2, "population_and_dwelling_counts_11": [1, 2]}
+ivt.to_arrow(select=selection)
+ivt.to_member_table(select=selection)
 ```
 
 **Deprecated:** passing dimensions as keyword arguments, as in
@@ -126,6 +142,12 @@ codes, then a nullable `float64` column named `value`. The schema metadata
 carries `pyivt.dimension_encoding=one_based_index` and `pyivt.table_id`.
 Each call builds a new table that the reader does not retain.
 
+`pyivt.table_id` matches a member table with its fact table. It is a SHA-256
+over the file's length, its metadata (header, members, labels, notes and
+legends) and its value page directory, so it is computed without reading value
+pages. It is not the SHA-256 of the file bytes and does not check the file's
+integrity.
+
 A null `value` is a missing cell: one that Beyond 20/20 displays as a symbol
 such as `..` instead of a number. All missing cells look the same; the symbol is
 not exported. See [Missing values](#missing-values).
@@ -134,6 +156,12 @@ The result plus one copy of the file must fit `max_memory_bytes`, an
 estimate in bytes that defaults to 2 GiB. Larger selections raise
 `ResourceLimitError`; raise the limit, or stream them with `iter_batches()`.
 A limit that is not positive raises `ValueError`.
+
+`to_arrow()` and `iter_batches()` decode values in parallel without the GIL, with
+one worker per hardware thread. To use fewer, set the `RAYON_NUM_THREADS`
+environment variable before the first export, for example `RAYON_NUM_THREADS=1`
+in each process of a multi-process job. The output does not depend on the number
+of workers.
 
 ### `iter_batches(*, select=None, batch_size=1_048_576, max_memory_bytes=2_147_483_648)`
 
@@ -150,12 +178,33 @@ is released. `batch_size` must be positive.
 
 ### `to_member_table(*, select=None, language="en")`
 
-Returns one row per retained member. Columns are `dimension` (a
-dictionary-encoded slug), `code` (the 1-based position), `label` (nullable,
-in `language`, which is `"en"` or `"fr"`), then the file's native member
-attributes. A native `Code` field is kept as text, usually as `native_Code`.
-The same `select` picks the same members as `to_arrow()`. Join on
-`dimension` and `code` to label a fact table.
+Returns one row per retained member, in dimension order and then member order.
+The same `select` picks the same members as `to_arrow()`. The schema metadata
+carries `pyivt.dimension_encoding=one_based_index` and, when the selection
+retains a dimension, `pyivt.table_id`. The columns are:
+
+- `dimension`: a dictionary-encoded slug.
+- `code`: the 1-based position. Its unsigned type is wide enough for the table's
+  largest dimension; each fact column uses the width of its own dimension.
+- `label`: nullable, in `language`, which is `"en"` or `"fr"`. Time-axis labels
+  are ISO dates.
+- The file's native member attributes, as strings, integers, floats or `date32`
+  dates, null where absent. A name that collides with `dimension`, `code` or
+  `label` gets a `native_` prefix. Incompatible attributes with the same name get
+  numeric suffixes. A native `Code` field is kept as text, usually as
+  `native_Code`, with its leading zeros and duplicate values.
+
+To label a fact table, filter by `dimension` and cast `code` to the fact
+column's type before joining:
+
+```python
+import pyarrow.compute as pc
+
+lookup = members.filter(pc.equal(members["dimension"], "geography"))
+lookup = lookup.select(["code", "label"])
+lookup = lookup.set_column(0, "code", lookup["code"].cast(table["geography"].type))
+labeled = table.join(lookup, keys="geography", right_keys="code")
+```
 
 ## Metadata
 
@@ -276,12 +325,13 @@ arguments such as an unknown slug.
 ## Command line
 
 ```sh
-pyivt codegen table.ivt --output dimensions.py [--language en|fr]
+pyivt codegen 98100001.zip --output dimensions.py [--language en|fr]
 ```
 
 Writes one Python module per table: an `IntEnum` per dimension whose values
 are 1-based member codes, a `Dimensions` `TypedDict` to pass as `select`,
-and `NATIVE_CODES[slug][code]`, the native code text or `None`.
+and `NATIVE_CODES[slug][code]`, the native code text or `None`. Enum names come
+from the labels in `--language`, which defaults to `en`.
 
 ```python
 from dimensions import Dimensions, Geography
@@ -300,6 +350,30 @@ pyivt ships `py.typed` and stubs for the native extension. Install
 `pyarrow-stubs` to see `pyarrow.Table` and `pyarrow.RecordBatchReader`
 return types. The sample in `tests/typing` is checked with ty, mypy and
 pyright in CI.
+
+## Supported platforms
+
+pyivt publishes one abi3 wheel per platform, which installs on CPython 3.11
+and every later version. Each wheel is installed and smoke-tested on its own
+platform on Python 3.11 and 3.15 before release. The test suite runs on
+Linux, Windows and macOS with Python 3.11, 3.14 and 3.15.
+
+| OS | Architectures | Wheel tag |
+| --- | --- | --- |
+| Linux (glibc 2.28+) | x86_64, aarch64 | `manylinux_2_28` |
+| Linux (musl 1.2+, e.g. Alpine) | x86_64, aarch64 | `musllinux_1_2` |
+| Windows | x64 | `win_amd64` |
+| macOS | x86_64, arm64 | `macosx` |
+
+PyArrow 14 has wheels for Python 3.11 and 3.12 only. Newer Pythons need a newer
+PyArrow: 18+ for 3.13, 22+ for 3.14, 26+ for 3.15.
+
+There are no wheels for Windows on ARM64. Installing there from the sdist needs a
+Rust toolchain and is untested. Other platforms can also try the sdist.
+
+Free-threaded CPython (`3.14t`, `3.15t`) and Python 3.10 and older are not
+supported. Free-threaded CPython would need a newer PyO3 and separate non-abi3
+builds.
 
 ## Stability and deprecation policy
 

@@ -44,15 +44,16 @@ Repository = "https://github.com/natebabyak/pyivt.git"
 
 [dependency-groups]
 dev = [
-  "beautifulsoup4>=4",
+  "beautifulsoup4>=4", # scripts/generate_expected_metadata.py
   "maturin>=1.0,<2.0",
   "polars>=2.0",
+  # Not imported directly. The memory tests account for its lazy import by
+  # PyArrow, and it brings in numpy for scripts/verify_heldout_compatibility.py.
   "pandas>=2.2",
   "pyarrow-stubs>=20.0.0.20260819",
-  "pyperclip>=1.0",
   "pytest>=9.0",
   "psutil>=5.9",
-  "pywinauto>=0.6",
+  "pywinauto>=0.6", # scripts/generate_expected_metadata.py
   "ruff>=0.17",
   "ty>=0.0.1",
   "typing-extensions>=4.0",
@@ -68,6 +69,13 @@ requires = ["maturin>=1.0,<2.0"]
 build-backend = "maturin"
 
 [tool.maturin]
+# Agent skills and editor settings stay in the repo but not in the sdist.
+exclude = [
+  { path = ".agents/**/*", format = "sdist" },
+  { path = "skills-lock.json", format = "sdist" },
+  { path = ".vscode/**/*", format = "sdist" },
+  { path = ".zed/**/*", format = "sdist" },
+]
 features = ["pyo3/extension-module"]
 module-name = "pyivt._native"
 python-source = "python"

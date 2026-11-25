@@ -1,12 +1,16 @@
 /.cache/
+/.mypy_cache/
 /.pytest_cache/
 /.ruff_cache/
 /.venv/
 /.venv-*/
 /data/
 /dist/
+*.egg-info/
 __pycache__/
-/python/pyivt/_native.pyd
+/python/pyivt/_native*.dylib
+/python/pyivt/_native*.pyd
+/python/pyivt/_native*.so
 /python/pyivt/*.pdb
 /target/
 /tests/expected/*

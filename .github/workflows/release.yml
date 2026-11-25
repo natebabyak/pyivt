@@ -4,7 +4,7 @@
 #
 # Supported Python: 3.11 (the abi3 floor, abi3-py311 in Cargo.toml) through
 # 3.15. Keep the Python versions below in sync with ci.yml, requires-python
-# and the classifiers in pyproject.toml, and the README.
+# and the classifiers in pyproject.toml, README.md and docs/api.md.
 name: Release
 
 on:
