@@ -22,6 +22,13 @@ uv run python scripts/download_test_inputs.py --manifest tests/corpus/legacy.jso
 Tests that need a missing table are skipped. Set `PYIVT_REQUIRE_DATA=1` to
 make them fail instead, as CI does.
 
+Two scripts manage these inputs and are run by hand:
+
+- `scripts/copy_test_inputs.py` copies the demo tables of an installed Beyond
+  20/20 Professional Browser, or of the directories you name, into `data/`.
+- `scripts/cleanup.py` empties `data/` and `tests/expected/`. Some files in
+  `tests/expected/` are tracked; restore them with `git restore tests/expected`.
+
 ## Run the tests
 
 Python tests:
@@ -72,3 +79,14 @@ uv run ruff check .
 uv run ruff format --check .
 uv run ty check python tests/typing
 ```
+
+## Files outside the package
+
+These tracked files are not part of the package, and are kept on purpose:
+
+- `.agents/` and `skills-lock.json` are third-party agent skills used to work on
+  this repo, and the lock file that pins them.
+- `.vscode/` and `.zed/` turn on format on save. `pyproject.toml` excludes them
+  and the skills from the sdist.
+- `docs/investigations/` and `docs/benchmarks/` hold the evidence behind parser
+  rules and performance claims, including raw results.

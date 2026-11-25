@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The README is shorter, and its examples run against a public StatCan file; a test checks their output. Reference details moved to [docs/api.md](docs/api.md).
+- The sdist no longer contains `.agents/`, `skills-lock.json`, `.vscode/` and `.zed/`.
+
 ### Fixed
 
 - **Breaking:** `to_arrow()` and `iter_batches()` return null, not `0.0`, for cells that Beyond 20/20 shows as missing in tables whose cells start out missing (missing-value mode 3). This affects zeros on value pages without a missing-value mask, and blank pages. For example, Kahnawake's 2021 population in 98100015 was 0 and is now null, as are all 1976 values in EDDTAB39, a Census of Agriculture table. Other values are unchanged. **Migration:** if you relied on these zeros, use `pyarrow.compute.fill_null(table["value"], 0)`, which also fills every other missing cell.
@@ -254,7 +259,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Internal positional reader, range coalescing, and I/O metrics (`IvtMetadata._io_metrics()` for benchmarks)
-- [docs/ivt-ranges.md](docs/ivt-ranges.md) describing IVT pointers and which operations touch the file
+- `docs/ivt-ranges.md` describing IVT pointers and which operations touch the file
 - `tests/bench_metadata_io.py` harness (`PYIVT_BENCH_IVT` for an optional large network sample)
 
 ### Migration
