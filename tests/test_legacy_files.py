@@ -15,7 +15,10 @@ from arrow_helpers import expanded_table
 from conftest import DATA_DIR
 
 ROOT = Path(__file__).parent.parent
-MANIFEST = json.loads((ROOT / "tests/corpus/legacy.json").read_text())
+MANIFEST = json.loads((ROOT / "tests/corpus/legacy.json").read_text(encoding="utf-8"))
+# canivt reads the stored zeros of these mask-free mode 3 tables as values.
+# Beyond shows them as missing; see docs/investigations/missing-values.md.
+MASK_FREE_ZEROS = {"EDDTAB39": 220, "EMPLOY1": 84}
 BUSINESS = {"PROVIND", "PROVSIC3", "PROVSIC3-1", "PRVNAIC1"}
 
 
@@ -86,6 +89,11 @@ def test_real_v2_path_bytes_metadata_members_and_every_value(entry):
     # missing-value mode 0, and EMPLOY1 is unlocked with mode 3.
     assert file.metadata.read_only is entry["file_summary_read_only"]
     assert memory.metadata.read_only is entry["file_summary_read_only"]
+    # Beyond File Summary "Missing Values:" table, in English and French.
+    assert [
+        [v.symbol, v.description.en, v.description.fr]
+        for v in file.metadata.missing_values
+    ] == entry["file_summary_missing_values"]
     assert [d.items for d in file.metadata.dimensions] == oracle_meta[
         "dimension_counts"
     ]
@@ -112,6 +120,11 @@ def test_real_v2_path_bytes_metadata_members_and_every_value(entry):
             for dim in file.metadata.dimensions
         }
     stem = Path(entry["filename"]).stem
+    if stem in MASK_FREE_ZEROS:
+        zeros = [row for row in rows if row["value"] and float(row["value"]) == 0]
+        assert len(zeros) == MASK_FREE_ZEROS[stem]
+        for row in zeros:
+            row["value"] = ""
     if stem in BUSINESS:
         # The reference reader's business labels are provisional. Joining on
         # them proves numerical agreement for that assignment; native exports
@@ -176,6 +189,8 @@ def test_real_v2_path_bytes_metadata_members_and_every_value(entry):
         statuses = detailed["status_code"].to_pylist()
         assert statuses.count(-1) == 8
         assert statuses == [-1 if v is None else 0 for v in table["value"].to_pylist()]
+        # The file stores no legend. Beyond shows its built-in default entry.
+        assert detailed["symbol"].to_pylist() == ["-" if s else None for s in statuses]
     if stem == "00060117":
         directory, _, count, _ = struct.unpack_from("<IIIH", data, 558)
         offsets = [

@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Breaking:** `to_arrow()` and `iter_batches()` return null, not `0.0`, for cells that Beyond 20/20 shows as missing in tables whose cells start out missing (missing-value mode 3). This affects zeros on value pages without a missing-value mask, and blank pages. For example, Kahnawake's 2021 population in 98100015 was 0 and is now null, as are all 1976 values in EDDTAB39, a Census of Agriculture table. Other values are unchanged. **Migration:** if you relied on these zeros, use `pyarrow.compute.fill_null(table["value"], 0)`, which also fills every other missing cell.
+- `IvtMetadata.missing_values` matches the "Missing Values" table in Beyond 20/20's File Summary. If missing values are enabled but the file stores no legend, it has Beyond's built-in entry, `-` "Default Missing Value", instead of being empty. If missing values are not enabled, it is empty even when the file stores a legend. See [docs/investigations/missing-values.md](docs/investigations/missing-values.md).
 - `IvtMetadata.read_only` reports the table lock that Beyond 20/20 shows as "Read-Only". It used to report the missing-value mode, so it was wrong for locked tables with mode 0 and unlocked tables with mode 1 or 3. It is `None`, not `False`, when the table settings record is missing or malformed.
 
 ## [0.0.11] - 2026-11-15

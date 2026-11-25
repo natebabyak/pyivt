@@ -60,7 +60,8 @@ def cube(counts: tuple[int, ...], label_fields: int = 8) -> bytes:
         records[0] = bytes(definitions)
         directory(824 + 14 * axis, records)
     settings = bytearray(32)
-    struct.pack_into("<H", settings, 2, 3)
+    # Missing-value mode 1: cells start out as zero, so every stored value shows.
+    struct.pack_into("<H", settings, 2, 1)
     directory(544, [b"", bytes(matrix), struct.pack("<BBH", 1, 1, 32) + settings])
 
     padded = [1 << (count - 1).bit_length() for count in counts]

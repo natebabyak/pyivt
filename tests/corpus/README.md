@@ -70,6 +70,8 @@ identifier, the `tb611996` date-only axis with deleted member slots, mixed-width
 `00060117`, Census of Agriculture, and four Business Patterns layouts.
 `file_summary_read_only` is each table's "Read-Only:" value in Beyond's File
 Summary; see [read-only-flag.md](../../docs/investigations/read-only-flag.md).
+`file_summary_missing_values` is its "Missing Values:" table as symbol, English
+and French; see [missing-values.md](../../docs/investigations/missing-values.md).
 
 ```shell
 python scripts/download_test_inputs.py --manifest tests/corpus/legacy.json

@@ -30,6 +30,11 @@ four pages without readable status tails, so its stored numeric values are a
 stronger reference than its completion of unstated absences. These files are
 independent parser references, not native-browser exports.
 
+canivt reads stored zeros on mask-free pages as values. Beyond shows them as
+missing in `EDDTAB39` (220 cells) and, by the same rule, in `EMPLOY1` (84 cells),
+so the tests expect nulls there. See
+[missing-values.md](../../../docs/investigations/missing-values.md).
+
 The separate `*-browser.csv` files are original Professional Browser exports
 with **Standard Header** checked. They retain Windows-1252 encoding. Their
 [manifest](browser-exports.json) pins the executable, CSV hashes, and selected

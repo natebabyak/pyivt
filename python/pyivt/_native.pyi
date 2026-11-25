@@ -154,11 +154,12 @@ class Footnote:
         """Localized annotation description; either translation may be `None`."""
 
 class MissingValue:
-    """A missing-value or status legend entry from IvtMetadata.missing_values.
+    """One missing-value entry from IvtMetadata.missing_values.
 
-    The optional numeric code is the status code stored in the file's cells.
-    The symbol and localized description explain the file-defined status. Attributes
-    are read-only; instances cannot be constructed directly.
+    The symbol and localized description match a row of the "Missing Values"
+    table in Beyond 20/20's File Summary. The code is the entry's 1-based
+    position in the legend, which the file's cells refer to. Attributes are
+    read-only; instances cannot be constructed directly.
 
     ```python
     for missing in ivt.metadata.missing_values:
@@ -168,13 +169,13 @@ class MissingValue:
 
     @property
     def symbol(self) -> str:
-        """File-defined display symbol for this status."""
+        """Symbol that Beyond 20/20 displays in place of a missing value."""
     @property
     def description(self) -> LocalizedText:
         """English and French descriptions; either translation may be None."""
     @property
     def code(self) -> int | None:
-        """Numeric status code used by Arrow output, or None when unavailable."""
+        """1-based legend position, or None when unavailable. Code 1 is the default."""
 
 class Geographies:
     """Parallel geography member lists from IvtMetadata.geographies.
@@ -263,8 +264,9 @@ class IvtMetadata:
     def number_of_datapoints(self) -> int | None:
         """Product of declared dimension counts, or None when unavailable.
 
-        Includes all member combinations, rather than counting only numeric or
-        non-missing observations. The summary product saturates at 2**63 - 1.
+        Matches "Number of Datapoints" in Beyond 20/20's File Summary. Includes
+        all member combinations, so missing cells are counted too. The product
+        saturates at 2**63 - 1.
         """
     @property
     def frequency(self) -> Frequency | None:
@@ -312,11 +314,14 @@ class IvtMetadata:
         """
     @property
     def missing_values(self) -> list[MissingValue]:
-        """Status legend entries, loaded on first access and cached.
+        """Missing-value legend, loaded on first access and cached.
 
-        Returns MissingValue entries linking numeric codes to symbols and
-        localized descriptions, or an empty list if none are found. Raises
-        pyivt.IvtError on loading errors. Per-cell statuses are not exported yet.
+        Returns the rows of the "Missing Values" table in Beyond 20/20's File
+        Summary: the kinds of missing value, not a count of missing cells. The
+        list is empty if missing values are not enabled for the table. If they
+        are enabled but the file stores no legend, it holds Beyond's built-in
+        "-" entry. Raises pyivt.IvtError on loading errors. Per-cell statuses
+        are not exported yet; a missing cell has a null value.
         """
 
 class _Layout:

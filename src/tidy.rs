@@ -1,9 +1,9 @@
 //! Long/tidy table construction from decoded cells + metadata.
 
-use crate::decode::{CellBatch, Layout};
+use crate::decode::{CellBatch, Layout, UNSTATED_STATUS};
 use crate::error::{corrupt_record, IvtError};
 use crate::members::{read_typed_members, MemberValues};
-use crate::metadata::MissingValue;
+use crate::metadata::{MissingValue, DEFAULT_STATUS_CODE};
 use arrow::array::builder::StringDictionaryBuilder;
 use arrow::array::{
     Array, ArrayRef, Date32Array, DictionaryArray, Float64Array, Int32Array, Int64Array, ListArray,
@@ -175,15 +175,7 @@ impl TidySchema {
                 .map(|m| m.description.en.as_deref().or(m.description.fr.as_deref()))
                 .collect::<Vec<_>>(),
         )))?;
-        let status_keys = legends
-            .iter()
-            .enumerate()
-            .filter_map(|(i, m)| {
-                m.code
-                    .and_then(|c| i16::try_from(c).ok())
-                    .map(|c| (c, i as i32))
-            })
-            .collect();
+        let status_keys = status_keys(legends);
         use arrow::datatypes::DataType;
         fields.extend([
             Field::new("value", DataType::Float64, true),
@@ -260,9 +252,45 @@ impl TidySchema {
     }
 }
 
+/// Maps each cell status to its legend entry. A status without an entry has no
+/// key, so its symbol and description are null.
+fn status_keys(legends: &[MissingValue]) -> HashMap<i16, i32> {
+    let mut keys: HashMap<i16, i32> = legends
+        .iter()
+        .enumerate()
+        .filter_map(|(i, m)| {
+            m.code
+                .and_then(|c| i16::try_from(c).ok())
+                .map(|c| (c, i as i32))
+        })
+        .collect();
+    if let Some(&key) = keys.get(&(DEFAULT_STATUS_CODE as i16)) {
+        keys.insert(UNSTATED_STATUS, key);
+    }
+    keys
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unstated_status_uses_the_default_entry_and_unknown_codes_have_none() {
+        let entry = |code| MissingValue {
+            symbol: format!("s{code}"),
+            description: Default::default(),
+            code: Some(code),
+        };
+        let keys = status_keys(&[entry(1), entry(3)]);
+        assert_eq!(keys[&1], 0);
+        assert_eq!(keys[&3], 1);
+        assert_eq!(keys[&UNSTATED_STATUS], 0);
+        // Codes are legend positions, so a skipped entry leaves a gap.
+        assert!(!keys.contains_key(&2) && !keys.contains_key(&4));
+        // Without entry 1 there is no default, even if other entries exist.
+        assert!(!status_keys(&[entry(2)]).contains_key(&UNSTATED_STATUS));
+        assert!(status_keys(&[]).is_empty());
+    }
 
     #[test]
     fn dictionary_categories_are_unique_and_non_null() {

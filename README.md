@@ -261,7 +261,7 @@ Read-only `IvtMetadata` is available without decoding cells.
 - Each `Dimension` in `meta.dimensions` has `slug`, `name`, `description`, `notes`, `items`, and `members`. Its `type` is `"geographic"`, `"normal"`, or `"time_series"`.
 - `meta.geographies` returns `Geographies` with `member_id`, `geo_label`, `geo_name`, `geo_uid`, `dqf_code`, and `tnr_short_form`.
 - Each `Footnote` in `meta.footnotes` has `symbol`, `number`, and `description`.
-- Each `MissingValue` in `meta.missing_values` has `symbol`, `description`, and `code`.
+- Each `MissingValue` in `meta.missing_values` has `symbol`, `description`, and `code`. The list matches the "Missing Values" table in Beyond 20/20's File Summary. It names the kinds of missing value; a missing cell itself is a null `value`. See [Missing values](docs/api.md#missing-values).
 
 ## License
 
