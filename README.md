@@ -4,8 +4,8 @@ Read Statistics Canada Beyond 20/20 (`.ivt`) tables in Python: bilingual
 metadata, and export to Apache Arrow.
 
 > [!NOTE]
-> The API can change in any release before v0.1.0, so pin an exact version. From
-> v0.1.0, the [stability policy](https://github.com/natebabyak/pyivt/blob/main/docs/api.md#stability-and-deprecation-policy)
+> The API can change in any release before v1.0.0, so pin an exact version. From
+> v1.0.0, the [stability policy](https://github.com/natebabyak/pyivt/blob/main/docs/api.md#stability-and-deprecation-policy)
 > applies.
 
 ## Install

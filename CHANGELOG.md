@@ -7,13 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-11-27
+
 ### Changed
 
+- The stability and deprecation policy in [README.md](README.md) and [docs/api.md](docs/api.md) now applies from v1.0.0 onward (previously v0.1.0).
 - The README is shorter, and its examples run against a public StatCan file; a test checks their output. Reference details moved to [docs/api.md](docs/api.md).
 - The sdist no longer contains `.agents/`, `skills-lock.json`, `.vscode/` and `.zed/`.
 
 ### Fixed
 
+- Respect axis allocation bits and deleted member tombstones across all container versions so `to_arrow()`, `iter_batches()` and `to_member_table()` do not shift coordinates or drop values on overallocated axes.
 - **Breaking:** `to_arrow()` and `iter_batches()` return null, not `0.0`, for cells that Beyond 20/20 shows as missing in tables whose cells start out missing (missing-value mode 3). This affects zeros on value pages without a missing-value mask, and blank pages. For example, Kahnawake's 2021 population in 98100015 was 0 and is now null, as are all 1976 values in EDDTAB39, a Census of Agriculture table. Other values are unchanged. **Migration:** if you relied on these zeros, use `pyarrow.compute.fill_null(table["value"], 0)`, which also fills every other missing cell.
 - `IvtMetadata.missing_values` matches the "Missing Values" table in Beyond 20/20's File Summary. If missing values are enabled but the file stores no legend, it has Beyond's built-in entry, `-` "Default Missing Value", instead of being empty. If missing values are not enabled, it is empty even when the file stores a legend. See [docs/investigations/missing-values.md](docs/investigations/missing-values.md).
 - `IvtMetadata.read_only` reports the table lock that Beyond 20/20 shows as "Read-Only". It used to report the missing-value mode, so it was wrong for locked tables with mode 0 and unlocked tables with mode 1 or 3. It is `None`, not `False`, when the table settings record is missing or malformed.
@@ -288,7 +292,8 @@ First public release: Rust/PyO3 reader for Statistics Canada Beyond 20/20 `.ivt`
 - Demo IVT tests skip in CI unless Beyond sample files are linked locally
 - No CLI or catalogue download; write Parquet yourself via `pyarrow` / Polars / pandas
 
-[Unreleased]: https://github.com/natebabyak/pyivt/compare/v0.0.11...HEAD
+[Unreleased]: https://github.com/natebabyak/pyivt/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/natebabyak/pyivt/compare/v0.0.11...v0.1.0
 [0.0.11]: https://github.com/natebabyak/pyivt/compare/v0.0.10...v0.0.11
 [0.0.10]: https://github.com/natebabyak/pyivt/compare/v0.0.9...v0.0.10
 [0.0.9]: https://github.com/natebabyak/pyivt/compare/v0.0.8...v0.0.9

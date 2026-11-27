@@ -377,8 +377,8 @@ builds.
 
 ## Stability and deprecation policy
 
-pyivt follows [Semantic Versioning](https://semver.org/). Until 0.1.0 the API
-can still change in any release. From 0.1.0 on, these rules apply.
+pyivt follows [Semantic Versioning](https://semver.org/). Until 1.0.0 the API
+can still change in any release. From 1.0.0 on, these rules apply.
 
 **What is public.** The names in [Public names](#public-names), their
 documented attributes, methods, parameters and defaults, the exception
@@ -401,14 +401,13 @@ parameters with defaults; new `IvtError` subclasses below an existing
 class; new schema metadata keys; reading files that used to be rejected;
 and clearer error messages.
 
-**Deprecation.** Before 1.0, breaking changes ship only in a minor release
-(0.x to 0.x+1), never in a patch release. After 1.0, they ship only in a
-major release. Before removing or changing anything public, pyivt emits a
-`DeprecationWarning` (or a `FutureWarning` when the change alters results)
-for at least one minor release, and the changelog lists it under
-*Deprecated* with a migration note. The only exception is a fix for output
-that was wrong, such as misread values or truncated names; those changes are
-marked **Breaking** in the changelog with migration steps.
+**Deprecation.** From 1.0.0 on, breaking changes ship only in a major release.
+Before removing or changing anything public, pyivt emits a `DeprecationWarning`
+(or a `FutureWarning` when the change alters results) for at least one minor
+release, and the changelog lists it under *Deprecated* with a migration note.
+The only exception is a fix for output that was wrong, such as misread values or
+truncated names; those changes are marked **Breaking** in the changelog with
+migration steps.
 
 ## Planned
 
@@ -416,4 +415,4 @@ Per-cell statuses and footnotes are not in the public exports yet, so a null
 `value` does not say which `missing_values` entry applies. The aim
 is for everything Beyond 20/20 shows for a table to be reachable from pyivt;
 the shape of that API is still being designed, so these parts can change
-before 0.1.0.
+before 1.0.0.
