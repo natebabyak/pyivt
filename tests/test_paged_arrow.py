@@ -159,7 +159,7 @@ def test_paged_arrow_schema_contract() -> None:
     [
         ("page_size", "invalid IVT header at byte 20"),
         ("count", "entry count exceeds capacity"),
-        ("zero_count", "metadata entry index"),
+        ("zero_count", "data directory entry count 0 does not match"),
         ("null_pointer", "metadata page pointer"),
         ("outside_pointer", "metadata directory range"),
         ("truncated_index", "metadata directory range"),

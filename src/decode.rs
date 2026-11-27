@@ -26,6 +26,8 @@ pub struct Layout {
     pub estride: Vec<i64>,
     pub geo_in_page: bool,
     pub member_slots: Vec<Option<Vec<usize>>>,
+    pub allocation_bits: Vec<u16>,
+    pub expected_pages: usize,
     page_strides: Vec<i64>,
 }
 
@@ -58,6 +60,7 @@ pub fn build_descriptor_layout(desc: &crate::descriptor::Descriptor) -> Result<L
         build_layout_with_allocations(&physical, desc.geo_dim, allocations.as_deref())?;
     layout.counts = desc.dims.iter().map(|d| d.count).collect();
     layout.member_slots = desc.member_slots.clone();
+    layout.validate_addressing()?;
     Ok(layout)
 }
 
@@ -197,11 +200,26 @@ fn build_layout_with_allocations(
             "axis allocation does not contain its declared members",
         ));
     }
+    let allocation_bits: Vec<u16> = pad
+        .iter()
+        .map(|&capacity| capacity.trailing_zeros() as u16)
+        .collect();
+    let total_alloc_bits: u32 = allocation_bits.iter().map(|&b| u32::from(b)).sum();
+    let expected_pages = if total_alloc_bits < 11 {
+        1usize
+    } else {
+        1usize
+            .checked_shl(total_alloc_bits - 11)
+            .ok_or_else(|| limit_exceeded("allocated data page count exceeds addressable memory"))?
+    };
     let mut blk = 1i64;
     let mut straddle = 1usize;
     let mut inner_block = 1i64;
     for j in (1..=m).rev() {
-        let need = nextpow2(pad[j - 1] * blk);
+        let need = pad[j - 1]
+            .checked_mul(blk)
+            .map(nextpow2)
+            .unwrap_or(PRES_BITS + 1);
         if need > PRES_BITS || j == 1 {
             straddle = j;
             inner_block = blk;
@@ -245,7 +263,7 @@ fn build_layout_with_allocations(
             .ok_or_else(|| corrupt_record("padded data directory size overflow"))?;
     }
 
-    Ok(Layout {
+    let layout = Layout {
         counts: cnt,
         slugs,
         n_dim: m,
@@ -261,8 +279,150 @@ fn build_layout_with_allocations(
         estride,
         geo_in_page: Some(straddle) == gd,
         member_slots: vec![None; m],
+        allocation_bits,
+        expected_pages,
         page_strides: stride,
-    })
+    };
+    layout.validate_addressing()?;
+    Ok(layout)
+}
+
+impl Layout {
+    /// Encode physical coordinates into `(page_entry, inpage_bit)` using Beyond
+    /// 20/20's native bit-packing (Brwpro.exe 0x1401dfb40).
+    pub(crate) fn encode_physical_offset(
+        &self,
+        physical: &[usize],
+    ) -> Result<(usize, usize), IvtError> {
+        if physical.len() != self.n_dim {
+            return Err(corrupt_record(
+                "coordinate rank does not match layout dimensions",
+            ));
+        }
+        let mut linear = 0u128;
+        for (&coord, &bits) in physical.iter().zip(&self.allocation_bits) {
+            if bits > 30 || coord >= (1usize << bits) {
+                return Err(corrupt_record(
+                    "physical coordinate exceeds axis allocation",
+                ));
+            }
+            linear = (linear << u32::from(bits)) | (coord as u128);
+        }
+        let entry = usize::try_from(linear >> 11)
+            .map_err(|_| corrupt_record("page entry index exceeds addressable memory"))?;
+        let bit = (linear & 0x7FF) as usize;
+        if entry >= self.expected_pages {
+            return Err(corrupt_record(
+                "page entry index exceeds allocated page count",
+            ));
+        }
+        Ok((entry, bit))
+    }
+
+    /// Decode `(page_entry, inpage_bit)` back into physical coordinates using
+    /// Beyond 20/20's inverse bit-unpacking (Brwpro.exe 0x1401e0580).
+    pub(crate) fn decode_physical_offset(
+        &self,
+        entry: usize,
+        bit: usize,
+    ) -> Result<Vec<usize>, IvtError> {
+        if bit >= PRES_BITS as usize || entry >= self.expected_pages {
+            return Err(corrupt_record("cell offset outside allocated page bounds"));
+        }
+        let mut linear = ((entry as u128) << 11) | (bit as u128);
+        let mut physical = vec![0usize; self.n_dim];
+        for axis in (0..self.n_dim).rev() {
+            let bits = u32::from(self.allocation_bits[axis]);
+            let mask = (1u128 << bits) - 1;
+            physical[axis] = (linear & mask) as usize;
+            linear >>= bits;
+        }
+        if linear != 0 {
+            return Err(corrupt_record(
+                "cell offset has nonzero bits above axis allocations",
+            ));
+        }
+        Ok(physical)
+    }
+
+    /// Verify axis cardinalities, slot maps, strides, and offset round-trips.
+    pub(crate) fn validate_addressing(&self) -> Result<(), IvtError> {
+        if self.n_dim == 0
+            || self.counts.len() != self.n_dim
+            || self.allocation_bits.len() != self.n_dim
+            || self.member_slots.len() != self.n_dim
+        {
+            return Err(corrupt_record("inconsistent layout dimension metadata"));
+        }
+        for axis in 0..self.n_dim {
+            let count = usize::try_from(self.counts[axis])
+                .ok()
+                .filter(|&c| c > 0)
+                .ok_or_else(|| corrupt_record("axis has non-positive member count"))?;
+            let bits = self.allocation_bits[axis];
+            if bits > 30 {
+                return Err(corrupt_record("axis allocation bits out of range"));
+            }
+            let allocated = 1usize << bits;
+            if let Some(ref slots) = self.member_slots[axis] {
+                if slots.len() != count || slots.windows(2).any(|w| w[0] >= w[1]) {
+                    return Err(corrupt_record("member slots do not match the axis matrix"));
+                }
+                if slots.last().is_none_or(|&last| last >= allocated) {
+                    return Err(corrupt_record(
+                        "member slot exceeds axis allocation capacity",
+                    ));
+                }
+            } else if count > allocated {
+                return Err(corrupt_record(
+                    "axis allocation does not contain its declared members",
+                ));
+            }
+        }
+
+        let check = |coord: &[usize]| -> Result<(), IvtError> {
+            let physical: Vec<usize> = coord
+                .iter()
+                .enumerate()
+                .map(|(axis, &member)| {
+                    self.member_slots[axis]
+                        .as_ref()
+                        .map_or(member, |slots| slots[member])
+                })
+                .collect();
+            let (entry, bit) = mapped_cell(self, |axis| coord[axis]);
+            let (expected_entry, expected_bit) = self.encode_physical_offset(&physical)?;
+            if (entry, bit) != (expected_entry, expected_bit) {
+                return Err(corrupt_record(format!(
+                    "stride addressing ({entry}, {bit}) disagrees with bit-packed offset ({expected_entry}, {expected_bit})"
+                )));
+            }
+            let round_tripped = self.decode_physical_offset(entry, bit)?;
+            if round_tripped != physical {
+                return Err(corrupt_record(
+                    "cell offset round-trip did not recover original coordinates",
+                ));
+            }
+            Ok(())
+        };
+
+        let origin = vec![0usize; self.n_dim];
+        check(&origin)?;
+        let max_coord: Vec<usize> = self.counts.iter().map(|&c| c as usize - 1).collect();
+        check(&max_coord)?;
+        let mut probe = vec![0usize; self.n_dim];
+        for axis in 0..self.n_dim {
+            let count = self.counts[axis] as usize;
+            if count > 1 {
+                probe[axis] = 1;
+                check(&probe)?;
+                probe[axis] = count - 1;
+                check(&probe)?;
+                probe[axis] = 0;
+            }
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -710,6 +870,33 @@ impl DataPages {
         }
         let mode = missing_mode(data)?;
         Ok(Self { directory, mode })
+    }
+
+    pub fn open_for_layout(data: &[u8], lay: &Layout) -> Result<Self, IvtError> {
+        let pages = Self::open(data)?;
+        pages.validate_layout(lay)?;
+        Ok(pages)
+    }
+
+    pub fn validate_layout(&self, lay: &Layout) -> Result<(), IvtError> {
+        lay.validate_addressing()?;
+        // Brwpro.exe 0x14025ba02..0x14025ba28 requires the data directory entry
+        // count to equal max(1, product(1 << allocation_bits) / 2048).
+        if self.directory.count != lay.expected_pages {
+            let axes = lay
+                .counts
+                .iter()
+                .zip(&lay.allocation_bits)
+                .map(|(count, bits)| format!("{count} (2^{bits})"))
+                .collect::<Vec<_>>()
+                .join(" x ");
+            return Err(corrupt_record(format!(
+                "data directory entry count {} does not match allocated page count {} for axes [{axes}]",
+                self.directory.count, lay.expected_pages
+            ))
+            .with(Context::slot(HDR_DIR_PTR)));
+        }
+        Ok(())
     }
 
     fn page(
@@ -1420,8 +1607,100 @@ mod tests {
         let layout = build_layout_with_allocations(&dims, None, Some(&[16, 2048, 16])).unwrap();
         assert_eq!(layout.straddle, 2);
         assert_eq!(layout.estride, [1, 16]);
+        assert_eq!(layout.expected_pages, 256);
         assert_eq!(mapped_cell(&layout, |axis| [1, 0, 0][axis]), (16, 0));
         assert_eq!(mapped_cell(&layout, |axis| [12, 18, 8][axis]), (192, 296));
+    }
+
+    #[test]
+    fn offset_round_trip_covers_sparse_overallocated_and_straddling_layouts() {
+        let descriptor = crate::descriptor::Descriptor {
+            dims: vec![
+                DimDesc {
+                    name: "Industry".into(),
+                    count: 5,
+                    type_code: 0,
+                    double01: false,
+                },
+                DimDesc {
+                    name: "Education".into(),
+                    count: 4,
+                    type_code: 0,
+                    double01: false,
+                },
+                DimDesc {
+                    name: "Year".into(),
+                    count: 3,
+                    type_code: 6,
+                    double01: false,
+                },
+            ],
+            titles: Vec::new(),
+            geo_dim: None,
+            member_slots: vec![
+                Some(vec![0, 2, 5, 7, 11]),
+                Some(vec![0, 1, 4, 6]),
+                Some(vec![1, 3, 5]),
+            ],
+            // Over-allocated on every axis (e.g. Education has 16 slots for 4 members).
+            allocation_bits: Some(vec![5, 4, 3]),
+        };
+        let layout = build_descriptor_layout(&descriptor).unwrap();
+        assert_eq!(layout.expected_pages, 2);
+        for i in 0..5 {
+            for e in 0..4 {
+                for y in 0..3 {
+                    let (entry, bit) = mapped_cell(&layout, |axis| [i, e, y][axis]);
+                    let physical = [
+                        descriptor.member_slots[0].as_ref().unwrap()[i],
+                        descriptor.member_slots[1].as_ref().unwrap()[e],
+                        descriptor.member_slots[2].as_ref().unwrap()[y],
+                    ];
+                    assert_eq!(
+                        layout.encode_physical_offset(&physical).unwrap(),
+                        (entry, bit)
+                    );
+                    assert_eq!(layout.decode_physical_offset(entry, bit).unwrap(), physical);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn validate_addressing_rejects_out_of_bounds_slots_and_corrupt_strides() {
+        let mut layout = build_layout(&[
+            DimDesc {
+                name: "Industry".into(),
+                count: 4,
+                type_code: 0,
+                double01: false,
+            },
+            DimDesc {
+                name: "Education".into(),
+                count: 4,
+                type_code: 0,
+                double01: false,
+            },
+        ])
+        .unwrap();
+        // Swapping/corrupting a page stride must fail addressing validation.
+        layout.page_strides[0] *= 2;
+        assert!(layout.validate_addressing().is_err());
+
+        // A member slot outside 1 << allocation_bits must be rejected.
+        let bad = crate::descriptor::Descriptor {
+            dims: vec![DimDesc {
+                name: "Industry".into(),
+                count: 2,
+                type_code: 0,
+                double01: false,
+            }],
+            titles: Vec::new(),
+            geo_dim: None,
+            member_slots: vec![Some(vec![0, 4])],
+            allocation_bits: Some(vec![2]),
+        };
+        assert!(build_descriptor_layout(&bad).is_err());
     }
 
     fn paged_data_directory() -> (Vec<u8>, Layout) {

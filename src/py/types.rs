@@ -738,7 +738,7 @@ impl Ivt {
         let batch = py
             .allow_threads(|| -> Result<RecordBatch, IvtError> {
                 crate::compact::preflight(plan.rows, plan.bytes_per_row(), data.len(), limit)?;
-                let pages = crate::decode::DataPages::open(&data)?;
+                let pages = crate::decode::DataPages::open_for_layout(&data, &this.layout)?;
                 plan.batch(&data, &this.layout, &pages, 0, plan.rows)
             })
             .map_err(map_ivt_err)?;

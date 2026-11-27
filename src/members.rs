@@ -218,7 +218,13 @@ fn fixed_strings(record: &[u8]) -> Result<Vec<Option<String>>, IvtError> {
     record[6..]
         .chunks_exact(stride)
         .map(|row| {
-            let length = row[0] as usize;
+            // Brwpro.exe 0x140206468..0x140206614 treats row[0] as signed:
+            // >0 is a live code length, 0 is an empty slot, <0 is a deleted tombstone.
+            let signed_len = row[0] as i8;
+            if signed_len <= 0 {
+                return Ok(None);
+            }
+            let length = signed_len as usize;
             row.get(1..1 + length)
                 .map(optional_text)
                 .ok_or_else(|| corrupt_record("member code exceeds its row"))
@@ -358,8 +364,10 @@ fn time_members(record: &[u8]) -> Result<MemberValues, IvtError> {
         .0
         .iter()
         .map(|row| {
-            let serial = u32(row, 0);
-            if serial == 0 {
+            // Brwpro.exe 0x140206630..0x140206646 treats serial as signed i32:
+            // >0 is a live date, 0 is empty, <0 is a deleted tombstone.
+            let serial = i32::from_le_bytes(row[0..4].try_into().unwrap());
+            if serial <= 0 {
                 return Ok(None);
             }
             // Beyond's Gregorian day number is ordinal day + 306.
@@ -371,29 +379,63 @@ fn time_members(record: &[u8]) -> Result<MemberValues, IvtError> {
     Ok(MemberValues::Date32(dates))
 }
 
-/// Time member records retain deleted physical slots as zero dates. Their
-/// decoded eight-byte rows, rather than compressed bitmap bytes, declare the map.
-pub(crate) fn time_member_slots(
+/// Public member positions omit unallocated and deleted physical slots.
+///
+/// Brwpro.exe 0x140206320 builds each axis's live-slot map from field 0
+/// (Code `0x0140` or Time `0x0180`) for every container version.
+pub(crate) fn member_slots(
     data: &[u8],
     dimension: usize,
+    count: usize,
 ) -> Result<Option<Vec<usize>>, IvtError> {
-    let dir = Directory::new(data, dimension)?;
-    let Some(definitions) = dir.record(0)? else {
+    let slot = dimension
+        .checked_mul(DIM_SLOT_STRIDE)
+        .and_then(|offset| HDR_DIM_SLOT0.checked_add(offset))
+        .ok_or_else(|| corrupt_record("dimension slot overflow"))?;
+    let Some(slot) = crate::header::slot_offset(data, slot) else {
         return Ok(None);
     };
-    if definitions.get(..2) != Some(&[1, 2]) || u16(&definitions, 4) != 34 {
+    if data
+        .get(slot..slot + DIM_SLOT_STRIDE)
+        .is_some_and(|raw| raw.iter().all(|&byte| byte == 0))
+    {
         return Ok(None);
     }
-    for field in definitions[6..].as_chunks::<34>().0 {
-        if u16(field, 18) != 0x0180 {
-            continue;
+    let dir = Directory::new(data, dimension)?;
+    let Some(definitions) = dir.record(0)? else {
+        return Err(corrupt_record("missing member field definitions"));
+    };
+    if definitions.get(..2) != Some(&[1, 2]) || definitions.len() < 6 || u16(&definitions, 4) != 34
+    {
+        return Err(unsupported_record(
+            "unsupported member field definition layout",
+        ));
+    }
+    let Some(field) = definitions[6..].as_chunks::<34>().0.first() else {
+        return Ok(None);
+    };
+    let kind = u16(field, 18);
+    if kind != 0x0140 && kind != 0x0180 {
+        return Ok(None);
+    }
+    let mut slots = Vec::new();
+    let mut base = 0usize;
+    let mut has_tombstone = false;
+    for index in dir.chunks(u32(field, 26) as usize)? {
+        if index == 0 {
+            return Err(corrupt_record("missing member key chunk"));
         }
-        let mut slots = Vec::new();
-        let mut base = 0;
-        for index in dir.chunks(u32(field, 26) as usize)? {
-            let record = dir
-                .record(index)?
-                .ok_or_else(|| corrupt_record("missing time member chunk"))?;
+        let record = dir
+            .record(index)?
+            .ok_or_else(|| corrupt_record("missing member key chunk"))?;
+        let chunk_len = if kind == 0x0180 {
+            if record.len() >= 6 {
+                has_tombstone |= record[6..]
+                    .as_chunks::<8>()
+                    .0
+                    .iter()
+                    .any(|row| i32::from_le_bytes(row[0..4].try_into().unwrap()) < 0);
+            }
             let MemberValues::Date32(dates) = time_members(&record)? else {
                 unreachable!()
             };
@@ -403,51 +445,18 @@ pub(crate) fn time_member_slots(
                     .enumerate()
                     .filter_map(|(i, date)| date.map(|_| base + i)),
             );
-            base += dates.len();
-        }
-        return Ok(Some(slots));
-    }
-    Ok(None)
-}
-
-/// Public member positions omit unallocated code rows. The code field's own
-/// chunk index supplies the physical order, including holes between chunks.
-pub(crate) fn member_slots(
-    data: &[u8],
-    dimension: usize,
-    count: usize,
-) -> Result<Option<Vec<usize>>, IvtError> {
-    if let Some(slots) = time_member_slots(data, dimension)? {
-        if slots.len() != count {
-            return Err(corrupt_record(
-                "time member count differs from the axis matrix",
-            ));
-        }
-        return Ok(Some(slots));
-    }
-    let dir = Directory::new(data, dimension)?;
-    let definitions = dir
-        .record(0)?
-        .ok_or_else(|| corrupt_record("missing member field definitions"))?;
-    if definitions.get(..2) != Some(&[1, 2]) || u16(&definitions, 4) != 34 {
-        return Err(unsupported_record(
-            "unsupported member field definition layout",
-        ));
-    }
-    for field in definitions[6..].as_chunks::<34>().0 {
-        let length = field[0] as usize;
-        if length > 17 {
-            return Err(corrupt_record("member field name exceeds its definition"));
-        }
-        if !latin1(&field[1..1 + length]).eq_ignore_ascii_case("code") || u16(field, 18) != 0x0140 {
-            continue;
-        }
-        let mut slots = Vec::new();
-        let mut base = 0usize;
-        for index in dir.chunks(u32(field, 26) as usize)? {
-            let record = dir
-                .record(index)?
-                .ok_or_else(|| corrupt_record("missing member code chunk"))?;
+            dates.len()
+        } else {
+            let stride = if record.len() >= 6 {
+                u16(&record, 4) as usize
+            } else {
+                0
+            };
+            if stride > 0 {
+                has_tombstone |= record[6..]
+                    .chunks_exact(stride)
+                    .any(|row| (row[0] as i8) < 0);
+            }
             let values = fixed_strings(&record)?;
             slots.extend(
                 values
@@ -455,27 +464,33 @@ pub(crate) fn member_slots(
                     .enumerate()
                     .filter_map(|(i, value)| value.as_ref().map(|_| base + i)),
             );
-            base = base
-                .checked_add(values.len())
-                .ok_or_else(|| corrupt_record("member slot overflow"))?;
-            if slots.len() > MAX_MEMBER_MEMORY / std::mem::size_of::<usize>() {
-                return Err(IvtError::resource_limit(
-                    "member slots exceed the 256 MiB memory safety limit",
-                    None,
-                    Some(MAX_MEMBER_MEMORY as u64),
-                ));
-            }
+            values.len()
+        };
+        base = base
+            .checked_add(chunk_len)
+            .ok_or_else(|| corrupt_record("member slot overflow"))?;
+        if slots.len() > MAX_MEMBER_MEMORY / std::mem::size_of::<usize>() {
+            return Err(IvtError::resource_limit(
+                "member slots exceed the 256 MiB memory safety limit",
+                None,
+                Some(MAX_MEMBER_MEMORY as u64),
+            ));
         }
-        if slots.len() != count {
-            return Err(corrupt_record(format!(
-                "code member count {} differs from the axis matrix {count}",
-                slots.len()
-            ))
-            .with(Context::dimension(dimension)));
-        }
-        return Ok((slots.iter().copied().ne(0..count)).then_some(slots));
     }
-    Ok(None)
+    if slots.len() != count {
+        // Dense code tables with exact row count and no tombstones (e.g. blank
+        // code text on an unpadded member list) map 1-to-1 to slots 0..count.
+        if kind == 0x0140 && base == count && !has_tombstone {
+            return Ok(None);
+        }
+        let label = if kind == 0x0180 { "time" } else { "code" };
+        return Err(corrupt_record(format!(
+            "{label} member count {} differs from the axis matrix {count}",
+            slots.len()
+        ))
+        .with(Context::dimension(dimension)));
+    }
+    Ok((slots.iter().copied().ne(0..count)).then_some(slots))
 }
 
 /// Gregorian civil date from days since 1970-01-01 (400-year cycle arithmetic).
@@ -551,14 +566,10 @@ pub(crate) fn read_typed_members_with_positions(
     dimension: usize,
     count: usize,
 ) -> Result<(TypedFields, Vec<usize>), IvtError> {
-    let slots = if data.first() == Some(&2) {
-        member_slots(data, dimension, count)?
-    } else {
-        None
-    };
+    let slots = member_slots(data, dimension, count)?;
     if slots.as_ref().is_some_and(|slots| slots.len() != count) {
         return Err(corrupt_record(
-            "time member count differs from the axis matrix",
+            "member slot count differs from the axis matrix",
         ));
     }
     let stored_count = slots
@@ -761,6 +772,40 @@ mod tests {
             panic!()
         };
         assert_eq!(dates, [Some(7_670)]);
+    }
+
+    #[test]
+    fn fixed_strings_and_time_members_treat_tombstones_as_empty_slots() {
+        // 22-byte code rows: live "A", empty (len 0), deleted tombstone (len -2 / 0xfe), live "BC".
+        let mut code_rec = vec![1, 2, 4, 0, 22, 0];
+        let mut r0 = [0u8; 22];
+        r0[0] = 1;
+        r0[1] = b'A';
+        let r1 = [0u8; 22];
+        let mut r2 = [0u8; 22];
+        r2[0] = 0xfe; // i8 == -2 (deleted slot)
+        r2[1] = b'X';
+        let mut r3 = [0u8; 22];
+        r3[0] = 2;
+        r3[1..3].copy_from_slice(b"BC");
+        for row in [r0, r1, r2, r3] {
+            code_rec.extend_from_slice(&row);
+        }
+        assert_eq!(
+            fixed_strings(&code_rec).unwrap(),
+            vec![Some("A".into()), None, None, Some("BC".into())]
+        );
+
+        // 8-byte time rows: live date, zero date, negative tombstone date, live date.
+        let mut time_rec = vec![1, 2, 4, 0, 8, 0];
+        for serial in [727_139i32, 0, -727_139, 727_504] {
+            time_rec.extend_from_slice(&serial.to_le_bytes());
+            time_rec.extend_from_slice(&0u32.to_le_bytes());
+        }
+        let MemberValues::Date32(dates) = time_members(&time_rec).unwrap() else {
+            panic!()
+        };
+        assert_eq!(dates, vec![Some(7670), None, None, Some(8035)]);
     }
 
     #[test]

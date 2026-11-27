@@ -104,7 +104,9 @@ def _typed_fixture(
         (time_name, 3, 2),
     ]:
         row = bytearray(82)
-        struct.pack_into("<I", row, 0, count)
+        struct.pack_into(
+            "<IH", row, 0, count, (count - 1).bit_length() if count > 1 else 0
+        )
         struct.pack_into("<H", row, 6, kind)
         row[12 : 12 + len(name)] = name.encode("ascii")
         axis_matrix.extend(row)
