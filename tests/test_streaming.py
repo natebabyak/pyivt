@@ -142,7 +142,7 @@ def test_hostile_member_count_is_rejected_before_allocating_maps():
     data = bytearray(cube((2, 3)))
     master = struct.unpack_from("<I", data, 544)[0]
     matrix = struct.unpack_from("<I", data, master + 8)[0]
-    struct.pack_into("<I", data, matrix + 6, 100_000_000)
+    struct.pack_into("<IH", data, matrix + 6, 100_000_000, 27)
     ivt = pyivt.open(bytes(data))
     with pytest.raises(MemoryError, match="member map estimate"):
         stream_reader(ivt)

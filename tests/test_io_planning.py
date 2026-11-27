@@ -128,7 +128,20 @@ def test_concurrent_first_exports_load_the_file_once(mmap, monkeypatch):
     path = _FIXTURES / "heldout" / "98100042.ivt"
     ivt = pyivt.open(path)
     assert ivt._full_loads() == 0
-    tables = _concurrently(ivt, lambda ivt: ivt.to_arrow())
+    overlap = threading.Barrier(2)
+
+    def export(ivt):
+        # Hold a live stream across the barrier so the first thread cannot drop
+        # its SharedBytes before the second thread enters ensure_data().
+        batches = ivt.iter_batches()
+        overlap.wait()
+        try:
+            return ivt.to_arrow()
+        finally:
+            overlap.wait()
+            del batches
+
+    tables = _concurrently(ivt, export)
     assert tables[0].equals(tables[1])
     assert ivt._full_loads() == 1
 

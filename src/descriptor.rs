@@ -141,7 +141,9 @@ pub fn structured_descriptor(data: &[u8]) -> Result<Descriptor, IvtError> {
         if kind > 2 {
             return Err(axis_error("has an unrecognised axis kind"));
         }
-        if data.first() == Some(&2) && (bits > 30 || (1u32 << bits) < items) {
+        // Brwpro.exe 0x1401e5ed4..0x1401e5ee5 reads row+4 as allocation_bits
+        // (allocated_slots = 1 << bits) for every container version.
+        if bits > 30 || (1u32 << bits) < items {
             return Err(axis_error("allocates fewer slots than its member count"));
         }
         allocation_bits.push(bits);
@@ -180,19 +182,28 @@ pub fn structured_descriptor(data: &[u8]) -> Result<Descriptor, IvtError> {
     });
     let member_slots = (0..dims.len())
         .map(|axis| {
-            if data.first() == Some(&2) {
-                crate::members::member_slots(data, axis, dims[axis].count as usize)
-                    .map_err(|error| fail(format!("axis {} member slots: {error}", axis + 1)))
-            } else {
-                Ok(None)
+            let slots = crate::members::member_slots(data, axis, dims[axis].count as usize)
+                .map_err(|error| fail(format!("axis {} member slots: {error}", axis + 1)))?;
+            if let Some(ref slots) = slots {
+                let allocated = 1usize << allocation_bits[axis];
+                if slots.last().is_some_and(|&last| last >= allocated) {
+                    return Err(fail(format!(
+                        "axis {} ({:?}) has physical member slot {} outside its allocation of {allocated} slots (allocation_bits={})",
+                        axis + 1,
+                        dims[axis].name,
+                        slots.last().unwrap(),
+                        allocation_bits[axis],
+                    )));
+                }
             }
+            Ok(slots)
         })
         .collect::<Result<Vec<_>, _>>()?;
     let titles = crate::metadata::full_dimension_titles(data, &dims);
     Ok(Descriptor {
         titles,
         member_slots,
-        allocation_bits: (data.first() == Some(&2)).then_some(allocation_bits),
+        allocation_bits: Some(allocation_bits),
         dims,
         geo_dim,
     })

@@ -31,7 +31,9 @@ def cube(counts: tuple[int, ...], label_fields: int = 8) -> bytes:
     matrix = bytearray(struct.pack("<BBHH", 1, 2, len(counts), 82))
     for axis, count in enumerate(counts):
         row = bytearray(82)
-        struct.pack_into("<I", row, 0, count)
+        struct.pack_into(
+            "<IH", row, 0, count, (count - 1).bit_length() if count > 1 else 0
+        )
         name = f"Axis {axis}".encode()
         row[12 : 12 + len(name)] = name
         matrix.extend(row)

@@ -91,7 +91,8 @@ impl BatchReader {
             .min(self.total);
         let result = match self.pages {
             Some(ref pages) => Ok(pages),
-            None => DataPages::open(&self.data).map(|pages| &*self.pages.insert(pages)),
+            None => DataPages::open_for_layout(&self.data, &self.layout)
+                .map(|pages| &*self.pages.insert(pages)),
         }
         .and_then(|pages| decode_range(&self.data, &self.layout, pages, self.position, end))
         .and_then(|cells| self.maps.record_batch(cells));
