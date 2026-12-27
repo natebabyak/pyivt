@@ -97,18 +97,18 @@ def _assert_grid_and_member_alignment(ivt: pyivt.Ivt, table: pa.Table) -> None:
         "status_code",
         "symbol",
         "status",
-        "footnote_raw",
+        "footnote_numbers",
     ]
     for name, expected_type in (
         ("value", pa.float64()),
         ("status_code", pa.int64()),
         ("symbol", pa.string()),
         ("status", pa.string()),
-        ("footnote_raw", pa.list_(pa.uint16())),
+        ("footnote_numbers", pa.list_(pa.uint16())),
     ):
         assert table[name].type == expected_type, name
     assert table["status_code"].null_count == 0
-    assert table["footnote_raw"].null_count == 0
+    assert table["footnote_numbers"].null_count == 0
     assert pc.is_null(table["value"]).equals(
         pc.not_equal(table["status_code"], pa.scalar(0, pa.int64()))
     )

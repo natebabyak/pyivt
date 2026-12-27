@@ -147,7 +147,7 @@ def test_paged_arrow_schema_contract() -> None:
         ("status_code", pa.int64()),
         ("symbol", pa.string()),
         ("status", pa.string()),
-        ("footnote_raw", pa.list_(pa.uint16())),
+        ("footnote_numbers", pa.list_(pa.uint16())),
     ]
     table = plain_table(expanded_table(pyivt.open(IVT_PATH)))
     assert table.num_columns == len(fields) == 32

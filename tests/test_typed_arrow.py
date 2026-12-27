@@ -181,6 +181,17 @@ def _typed_fixture(
         ],
     )
 
+    directory(
+        712,
+        [
+            struct.pack("<BBHHIIII", 4, 2, 2, 2, 1, 2, 3, 4),
+            legend_record("E", "Use with caution"),
+            legend_record("E", "À utiliser avec prudence"),
+            legend_record("(R)", "Revised"),
+            legend_record("(R)", "Révisé"),
+        ],
+    )
+
     # Power-of-two member padding leaves holes at cells 3, 7, 11, and 15.
     # Deliberately distinct data on both sides of holes detects misalignment.
     payload = bytearray(2048 * 8)
@@ -203,8 +214,9 @@ def _typed_fixture(
     missing[0] = 0x18  # Cell 1: code 1; cell 2: code 2; cell 0 remains numeric.
     missing[3] = 0x10  # Cell 13: code 1, despite its nonzero numeric payload.
     missing_record = b"\x01\x02" + missing
-    # Cell zero has two annotations, including raw reference zero.
-    notes = struct.pack("<BBHHHHH", 2, 1, 4, 0, 3, 197, 449)
+    # Cells 0, 6 and 14 have two, one and one footnotes. Their one-bit ids
+    # 0, 1, 1 and 0 follow the three `cell << 5 | count` entries.
+    notes = struct.pack("<BBHHHHB", 2, 1, 3, 2, 193, 449, 0b0110_0000)
     trailer = struct.pack("<BHH", 2, len(missing_record), len(notes))
     trailer += missing_record + notes
     trailer += bytes(-len(trailer) % 8)
@@ -296,9 +308,9 @@ def _expected_table() -> pa.Table:
             ],
         ),
         (
-            "footnote_raw",
+            "footnote_numbers",
             pa.list_(pa.uint16()),
-            [[0, 3], [], [], [], [], [197], [], [], [], [], [], [449]],
+            [[1, 2], [], [], [], [], [2], [], [], [], [], [], [1]],
         ),
     ]
     return pa.table(

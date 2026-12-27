@@ -1,6 +1,6 @@
 //! Compact export: one unsigned code column per included axis and owned value
 //! buffers, materialized at once or streamed in row ranges.
-use crate::decode::{decode_selected, DataPages, Layout};
+use crate::decode::{decode_selected, CellColumns, DataPages, Layout, MAX_CELL_FOOTNOTES};
 use crate::error::{limit_exceeded, IvtError};
 use crate::io::SharedBytes;
 use arrow::array::{ArrayRef, UInt16Array, UInt32Array, UInt64Array, UInt8Array};
@@ -37,6 +37,7 @@ pub struct Plan {
     counts: Vec<usize>,
     widths: Vec<usize>,
     strides: Vec<usize>,
+    columns: CellColumns,
     pub rows: usize,
     pub schema: SchemaRef,
 }
@@ -45,6 +46,7 @@ impl Plan {
     pub fn new(
         layout: &Layout,
         selection: Vec<AxisProjection>,
+        columns: CellColumns,
         metadata: HashMap<String, String>,
     ) -> Result<Self, IvtError> {
         if selection.len() != layout.n_dim {
@@ -55,7 +57,7 @@ impl Plan {
         let mut choices = Vec::with_capacity(layout.n_dim);
         let mut counts = Vec::with_capacity(layout.n_dim);
         let mut widths = Vec::with_capacity(layout.n_dim);
-        let mut fields = Vec::with_capacity(layout.n_dim + 1);
+        let mut fields = Vec::with_capacity(layout.n_dim + 3);
         for (axis, (included, selected)) in selection.into_iter().enumerate() {
             let count = layout.counts[axis] as usize;
             let len = if let Some(indices) = &selected {
@@ -90,6 +92,14 @@ impl Plan {
             choices.push(selected);
         }
         fields.push(Field::new("value", DataType::Float64, true));
+        // `Layout` reserves both names, so no dimension slug can collide.
+        if columns.status_codes {
+            fields.push(Field::new("status_code", DataType::Int16, false));
+        }
+        if columns.footnotes {
+            let item = Arc::new(Field::new("item", DataType::UInt16, true));
+            fields.push(Field::new("footnote_numbers", DataType::List(item), false));
+        }
         let mut strides = vec![1usize; layout.n_dim];
         let mut rows = 1usize;
         for axis in (0..layout.n_dim).rev() {
@@ -103,14 +113,23 @@ impl Plan {
             counts,
             widths,
             strides,
+            columns,
             rows,
             schema: Arc::new(Schema::new_with_metadata(fields, metadata)),
         })
     }
 
-    /// Output bytes per row: the f64 value, its validity, one code per included axis.
+    /// Output bytes per row: the f64 value, its validity, one code per included
+    /// axis, and the optional columns. Footnotes count as a list offset plus the
+    /// eight numbers that a cell can hold.
     pub fn bytes_per_row(&self) -> usize {
         9 + self.widths.iter().sum::<usize>()
+            + if self.columns.status_codes { 2 } else { 0 }
+            + if self.columns.footnotes {
+                4 + 2 * MAX_CELL_FOOTNOTES
+            } else {
+                0
+            }
     }
 
     /// Build owned Arrow buffers for selected rows `[start, end)`.
@@ -133,7 +152,15 @@ impl Plan {
         let mut arrays: Vec<ArrayRef> = Vec::with_capacity(self.schema.fields().len());
         std::thread::scope(|scope| -> Result<(), IvtError> {
             let value_task = scope.spawn(|| {
-                decode_selected(data, layout, pages, &self.choices, &self.counts, start, end)
+                decode_selected(
+                    data,
+                    layout,
+                    pages,
+                    &self.choices,
+                    &self.counts,
+                    start..end,
+                    self.columns,
+                )
             });
             let columns_profile = crate::profile::Stage::new("build_dimension_columns");
             for axis in 0..layout.n_dim {
@@ -161,9 +188,12 @@ impl Plan {
                 });
             }
             drop(columns_profile);
-            arrays.push(Arc::new(value_task.join().map_err(|_| {
-                IvtError::Parse("value decoder thread panicked".into())
-            })??));
+            let cells = value_task
+                .join()
+                .map_err(|_| IvtError::Parse("value decoder thread panicked".into()))??;
+            arrays.push(Arc::new(cells.values));
+            arrays.extend(cells.status_codes.map(|codes| Arc::new(codes) as ArrayRef));
+            arrays.extend(cells.footnotes.map(|lists| Arc::new(lists) as ArrayRef));
             Ok(())
         })?;
         RecordBatch::try_new(Arc::clone(&self.schema), arrays).map_err(IvtError::from)
