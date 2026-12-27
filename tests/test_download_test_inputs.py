@@ -32,7 +32,9 @@ def test_download_retries_read_timeout():
     sleep.assert_called_once_with(1)
 
 
-@pytest.mark.parametrize("status,attempts", [(404, 1), (403, 1), (503, 3), (429, 3)])
+@pytest.mark.parametrize(
+    "status,attempts", [(404, 1), (403, 1), (503, 3), (429, 3), (522, 3)]
+)
 def test_download_http_retry_policy(status, attempts):
     error = HTTPError("https://example.com", status, "error", {}, None)
     with (

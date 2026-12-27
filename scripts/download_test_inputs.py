@@ -12,6 +12,8 @@ from urllib.request import Request, urlopen
 from zipfile import ZipFile, is_zipfile
 
 DATA_DIR = Path(__file__).resolve().parent.parent / "data"
+# 520 to 524 are Cloudflare's codes for an origin that is down or timed out.
+TRANSIENT_STATUSES = {408, 429, 500, 502, 503, 504, 520, 521, 522, 523, 524}
 
 
 def download(url: str, *, attempts: int = 3) -> bytes:
@@ -22,14 +24,7 @@ def download(url: str, *, attempts: int = 3) -> bytes:
             with urlopen(request, timeout=60) as response:
                 return response.read()
         except (HTTPError, URLError, TimeoutError, ConnectionError) as error:
-            if isinstance(error, HTTPError) and error.code not in {
-                408,
-                429,
-                500,
-                502,
-                503,
-                504,
-            }:
+            if isinstance(error, HTTPError) and error.code not in TRANSIENT_STATUSES:
                 raise
             if attempt == attempts:
                 raise
@@ -96,7 +91,7 @@ def main() -> int:
         except HTTPError as error:
             if error.code == 404:
                 continue
-            if error.code not in {408, 429, 500, 502, 503, 504}:
+            if error.code not in TRANSIENT_STATUSES:
                 raise
             print(f"Skipping {url} after retries: {error}", file=sys.stderr)
             continue
