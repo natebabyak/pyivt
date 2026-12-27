@@ -86,7 +86,7 @@ The separate 32-column schema assertion covers the entire Arrow type/name
 contract. It is not an independent value oracle for the native auxiliary or
 French fields absent from the CSV. `tests/test_typed_arrow.py` separately uses a
 hand-authored native fixture and literal complete Arrow result to test all member
-field storage types, both languages, dates, missing statuses and raw annotations.
+field storage types, both languages, dates, missing statuses and footnotes.
 
 The optional canivt 0.5.0 references lose `geo_uid` for this exact original IVT
 and warn about heuristic geography recovery. The official CSV contains

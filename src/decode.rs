@@ -161,6 +161,7 @@ fn build_layout_with_allocations(
         "symbol",
         "status",
         "footnote_raw",
+        "footnote_numbers",
         "language",
     ]
     .into_iter()
@@ -472,7 +473,49 @@ pub const UNSTATED_STATUS: i16 = -1;
 struct PageCells {
     vals: Vec<f64>,
     statuses: Vec<i16>,
+    /// Footnote numbers per cell, or empty when the page has none.
     footnotes: Vec<Vec<u16>>,
+}
+
+impl PageCells {
+    fn footnotes(&self, cell: usize) -> &[u16] {
+        self.footnotes.get(cell).map_or(&[], Vec::as_slice)
+    }
+}
+
+/// Most footnotes that Brwpro.exe 0x14022db77 accepts on one cell.
+pub const MAX_CELL_FOOTNOTES: usize = 8;
+
+/// Footnote numbers of each cell from a type 2 extended page record:
+/// `[2][id width][u16 n]`, `n` words of `cell << 5 | count`, then the ids of
+/// all cells in the same order, packed most significant bit first. A stored id
+/// is zero-based; `Footnote.number` is one more. Brwpro.exe validates the
+/// record at 0x14022d9f7 and unpacks ids at 0x1402559d0. See
+/// docs/investigations/field-coverage.md.
+fn cell_footnotes(record: &[u8], entries: usize) -> Result<Vec<Vec<u16>>, IvtError> {
+    let bits = record[1] as usize;
+    if ![1, 2, 4, 8].contains(&bits) {
+        return Err(corrupt_record(format!("invalid footnote id width {bits}")));
+    }
+    let mut footnotes = vec![Vec::new(); PRES_BITS as usize];
+    let ids = &record[4 + 2 * entries..];
+    let mut next = 0;
+    for entry in 0..entries {
+        let packed = u16(record, 4 + 2 * entry) as usize;
+        let count = packed & 31;
+        if count > MAX_CELL_FOOTNOTES {
+            return Err(corrupt_record("data cell with too many footnotes"));
+        }
+        for _ in 0..count {
+            let byte = *ids
+                .get(next / 8)
+                .ok_or_else(|| corrupt_record("truncated footnote ids"))?;
+            let id = (byte >> (8 - bits - next % 8)) & (u8::MAX >> (8 - bits));
+            footnotes[packed >> 5].push(u16::from(id) + 1);
+            next += bits;
+        }
+    }
+    Ok(footnotes)
 }
 
 /// Decode the native component's zero suppression. Bitmap bits describe stored
@@ -637,11 +680,7 @@ fn decode_page_impl(
     // A page mask records missingness without a legend reason. Positive codes
     // are reserved for explicit reasons in extended page records.
     let mut codes = vec![0i16; PRES_BITS as usize];
-    let mut notes = if keep_notes {
-        vec![Vec::new(); PRES_BITS as usize]
-    } else {
-        Vec::new()
-    };
+    let mut footnotes = Vec::new();
     let trailer = page.get(4 + PRES_BITS as usize * width..).unwrap_or(&[]);
     if page[0] & 0x20 != 0 {
         if trailer.is_empty() {
@@ -686,16 +725,8 @@ fn decode_page_impl(
                     if record.len() < 4 + 2 * n {
                         return Err(corrupt_record("truncated footnote indices"));
                     }
-                    for i in 0..n {
-                        let packed = u16(record, 4 + i * 2);
-                        let cell = (packed >> 5) as usize;
-                        if cell >= codes.len() {
-                            return Err(corrupt_record("footnote cell outside page"));
-                        }
-                        // Keep the recorded packed annotation reference intact.
-                        if keep_notes {
-                            notes[cell].push(packed);
-                        }
+                    if keep_notes {
+                        footnotes = cell_footnotes(record, n)?;
                     }
                 }
                 value => {
@@ -733,7 +764,7 @@ fn decode_page_impl(
     Ok(PageCells {
         vals,
         statuses: codes,
-        footnotes: notes,
+        footnotes,
     })
 }
 
@@ -1029,16 +1060,23 @@ impl SelectionWalk {
         bounds
     }
 
-    /// Decode rows `[start, start + values.len())` in contiguous page runs.
+    /// Decode rows `[start, start + rows.values.len())` in contiguous page
+    /// runs. Returns the validity of the values and the footnote numbers.
     fn decode(
         &self,
         data: &[u8],
         lay: &Layout,
         pages: &DataPages,
         start: usize,
-        values: &mut [std::mem::MaybeUninit<f64>],
-        valid: &mut arrow::array::BooleanBufferBuilder,
-    ) -> Result<(), IvtError> {
+        rows: RowSlices,
+    ) -> Result<ChunkParts, IvtError> {
+        let RowSlices {
+            values,
+            mut statuses,
+            mut footnote_ends,
+        } = rows;
+        let mut valid = arrow::array::BooleanBufferBuilder::new(values.len());
+        let mut footnotes = Vec::new();
         let inner = self.inner_rows();
         let last = self.outer_counts.len() - 1;
         let mut positions = self.positions(start / inner);
@@ -1053,15 +1091,27 @@ impl SelectionWalk {
                 .as_ref()
                 .is_none_or(|(previous, _)| *previous != index)
             {
-                cached = Some((index, pages.page(data, index, lay, false)?));
+                cached = Some((
+                    index,
+                    pages.page(data, index, lay, footnote_ends.is_some())?,
+                ));
             }
             let page = &cached.as_ref().unwrap().1;
             let length = (inner - offset).min(values.len() - out);
             let base = self.block_bit[member];
-            for (slot, &bit) in values[out..out + length]
-                .iter_mut()
-                .zip(&self.inner_bits[offset..offset + length])
-            {
+            let bits = &self.inner_bits[offset..offset + length];
+            if let Some(statuses) = &mut statuses {
+                for (slot, &bit) in statuses[out..out + length].iter_mut().zip(bits) {
+                    *slot = page.statuses[base + bit];
+                }
+            }
+            if let Some(ends) = &mut footnote_ends {
+                for (slot, &bit) in ends[out..out + length].iter_mut().zip(bits) {
+                    append_footnotes(&mut footnotes, page.footnotes(base + bit))?;
+                    *slot = footnote_end(footnotes.len())?;
+                }
+            }
+            for (slot, &bit) in values[out..out + length].iter_mut().zip(bits) {
                 let bit = base + bit;
                 let published = page.statuses[bit] == 0;
                 valid.append(published);
@@ -1087,14 +1137,86 @@ impl SelectionWalk {
                 prefix = self.prefix_entry(&positions[..last]);
             }
         }
-        Ok(())
+        Ok(ChunkParts { valid, footnotes })
     }
+}
+
+/// Which optional per-cell columns an export carries.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct CellColumns {
+    pub status_codes: bool,
+    pub footnotes: bool,
+}
+
+/// Decoded columns of selected rows; the optional ones follow `CellColumns`.
+pub struct SelectedCells {
+    pub values: arrow::array::Float64Array,
+    pub status_codes: Option<arrow::array::Int16Array>,
+    pub footnotes: Option<arrow::array::ListArray>,
+}
+
+/// One chunk's disjoint part of the output columns.
+struct RowSlices<'a> {
+    values: &'a mut [std::mem::MaybeUninit<f64>],
+    statuses: Option<&'a mut [i16]>,
+    /// End of each row's footnotes, counted from the start of the chunk.
+    footnote_ends: Option<&'a mut [i32]>,
+}
+
+impl<'a> RowSlices<'a> {
+    fn split_at(self, rows: usize) -> (Self, Self) {
+        let (values, values_rest) = self.values.split_at_mut(rows);
+        let (statuses, statuses_rest) = self.statuses.map(|s| s.split_at_mut(rows)).unzip();
+        let (ends, ends_rest) = self.footnote_ends.map(|s| s.split_at_mut(rows)).unzip();
+        (
+            Self {
+                values,
+                statuses,
+                footnote_ends: ends,
+            },
+            Self {
+                values: values_rest,
+                statuses: statuses_rest,
+                footnote_ends: ends_rest,
+            },
+        )
+    }
+}
+
+struct ChunkParts {
+    valid: arrow::array::BooleanBufferBuilder,
+    footnotes: Vec<u16>,
+}
+
+fn append_footnotes(all: &mut Vec<u16>, cell: &[u16]) -> Result<(), IvtError> {
+    all.try_reserve(cell.len())
+        .map_err(|_| limit_exceeded("memory allocation failed for footnotes"))?;
+    all.extend_from_slice(cell);
+    Ok(())
+}
+
+fn footnote_end(count: usize) -> Result<i32, IvtError> {
+    i32::try_from(count).map_err(|_| limit_exceeded("too many footnotes in one batch"))
+}
+
+pub fn footnote_list(
+    ends: Vec<i32>,
+    numbers: Vec<u16>,
+) -> Result<arrow::array::ListArray, IvtError> {
+    use arrow::datatypes::{DataType, Field};
+    arrow::array::ListArray::try_new(
+        std::sync::Arc::new(Field::new("item", DataType::UInt16, true)),
+        arrow::buffer::OffsetBuffer::new(ends.into()),
+        std::sync::Arc::new(arrow::array::UInt16Array::from(numbers)),
+        None,
+    )
+    .map_err(IvtError::from)
 }
 
 /// Rows per decode chunk below which splitting costs more than it saves.
 const MIN_CHUNK_ROWS: usize = 32_768;
 
-/// Materialize only selected cells into the final value and validity buffers.
+/// Materialize only selected cells into the final column buffers.
 /// Rows are split at page boundaries and decoded on the rayon pool (sized by
 /// `RAYON_NUM_THREADS`); each chunk owns a disjoint slice of the output.
 /// Output is identical for any thread count and preserves native row order.
@@ -1104,9 +1226,9 @@ pub fn decode_selected(
     pages: &DataPages,
     choices: &[Option<Vec<usize>>],
     selected_counts: &[usize],
-    start: usize,
-    end: usize,
-) -> Result<arrow::array::Float64Array, IvtError> {
+    range: std::ops::Range<usize>,
+    columns: CellColumns,
+) -> Result<SelectedCells, IvtError> {
     let _profile = crate::profile::Stage::new("decode_values");
     let target_chunks = rayon::current_num_threads().saturating_mul(4);
     decode_selected_chunked(
@@ -1115,7 +1237,8 @@ pub fn decode_selected(
         pages,
         choices,
         selected_counts,
-        start..end,
+        range,
+        columns,
         target_chunks,
         MIN_CHUNK_ROWS,
     )
@@ -1129,32 +1252,44 @@ fn decode_selected_chunked(
     choices: &[Option<Vec<usize>>],
     selected_counts: &[usize],
     range: std::ops::Range<usize>,
+    columns: CellColumns,
     target_chunks: usize,
     min_chunk_rows: usize,
-) -> Result<arrow::array::Float64Array, IvtError> {
+) -> Result<SelectedCells, IvtError> {
     use arrow::array::BooleanBufferBuilder;
     use arrow::buffer::{NullBuffer, ScalarBuffer};
     use rayon::prelude::*;
     let rows = range.len();
     let mut values: Vec<f64> = reserved(rows)?;
+    let mut statuses = columns
+        .status_codes
+        .then(|| filled(rows, 0i16))
+        .transpose()?;
+    // Offsets of the list column: a leading zero, then the end of every row.
+    let mut offsets = columns
+        .footnotes
+        .then(|| filled(rows + 1, 0i32))
+        .transpose()?;
     let mut parts = Vec::new();
+    let mut footnotes = Vec::new();
     if rows != 0 {
         let walk = SelectionWalk::new(lay, choices, selected_counts);
         let bounds = walk.chunks(range.start, range.end, target_chunks, min_chunk_rows);
         let mut slices = Vec::with_capacity(bounds.len() - 1);
-        let mut rest = &mut values.spare_capacity_mut()[..rows];
+        let mut rest = RowSlices {
+            values: &mut values.spare_capacity_mut()[..rows],
+            statuses: statuses.as_deref_mut(),
+            footnote_ends: offsets.as_deref_mut().map(|offsets| &mut offsets[1..]),
+        };
         for pair in bounds.windows(2) {
-            let (head, tail) = rest.split_at_mut(pair[1] - pair[0]);
+            let (head, tail) = rest.split_at(pair[1] - pair[0]);
             slices.push((pair[0], head));
             rest = tail;
         }
-        let decode = |(first, slice): (usize, &mut [std::mem::MaybeUninit<f64>])| {
-            let mut valid = BooleanBufferBuilder::new(slice.len());
-            walk.decode(data, lay, pages, first, slice, &mut valid)
-                .map(|()| valid)
-        };
+        let decode =
+            |(first, slice): (usize, RowSlices)| walk.decode(data, lay, pages, first, slice);
         // One chunk runs on the calling thread without touching the pool.
-        let results: Vec<Result<BooleanBufferBuilder, IvtError>> = if slices.len() == 1 {
+        let results: Vec<Result<ChunkParts, IvtError>> = if slices.len() == 1 {
             slices.into_iter().map(decode).collect()
         } else {
             slices.into_par_iter().map(decode).collect()
@@ -1166,20 +1301,38 @@ fn decode_selected_chunked(
         // SAFETY: every chunk returned Ok, so each wrote its whole disjoint
         // slice and together they initialize all `rows` elements.
         unsafe { values.set_len(rows) };
+        if let Some(offsets) = &mut offsets {
+            for (part, pair) in parts.iter_mut().zip(bounds.windows(2)) {
+                let base = footnote_end(footnotes.len())?;
+                append_footnotes(&mut footnotes, &std::mem::take(&mut part.footnotes))?;
+                footnote_end(footnotes.len())?;
+                if base != 0 {
+                    for end in &mut offsets[pair[0] - range.start + 1..=pair[1] - range.start] {
+                        *end += base;
+                    }
+                }
+            }
+        }
     }
     let valid = if parts.len() == 1 {
-        parts.pop().unwrap().finish()
+        parts.pop().unwrap().valid.finish()
     } else {
         let mut valid = BooleanBufferBuilder::new(rows);
-        for part in &parts {
+        for ChunkParts { valid: part, .. } in &parts {
             valid.append_packed_range(0..part.len(), part.as_slice());
         }
         valid.finish()
     };
-    Ok(arrow::array::Float64Array::new(
-        ScalarBuffer::from(values),
-        Some(NullBuffer::new(valid)),
-    ))
+    Ok(SelectedCells {
+        values: arrow::array::Float64Array::new(
+            ScalarBuffer::from(values),
+            Some(NullBuffer::new(valid)),
+        ),
+        status_codes: statuses.map(arrow::array::Int16Array::from),
+        footnotes: offsets
+            .map(|offsets| footnote_list(offsets, footnotes))
+            .transpose()?,
+    })
 }
 
 /// The pre-parallel per-row decoder, kept as the byte-identity oracle.
@@ -1302,6 +1455,12 @@ fn reserved<T>(n: usize) -> Result<Vec<T>, IvtError> {
     Ok(result)
 }
 
+fn filled<T: Clone>(n: usize, value: T) -> Result<Vec<T>, IvtError> {
+    let mut result = reserved(n)?;
+    result.resize(n, value);
+    Ok(result)
+}
+
 /// Decode just [start, end), walking consecutive page windows and writing
 /// directly in Cartesian order. No full store, sort, or per-cell ID copies.
 pub fn decode_range(
@@ -1350,11 +1509,8 @@ pub fn decode_range(
             let page = &cached.as_ref().unwrap().1;
             batch.values.push(page.vals[bit]);
             batch.statuses.push(page.statuses[bit]);
-            batch.notes.extend_from_slice(&page.footnotes[bit]);
-            batch.note_offsets.push(
-                i32::try_from(batch.notes.len())
-                    .map_err(|_| limit_exceeded("too many annotations in one batch"))?,
-            );
+            append_footnotes(&mut batch.notes, page.footnotes(bit))?;
+            batch.note_offsets.push(footnote_end(batch.notes.len())?);
         }
         return Ok(batch);
     }
@@ -1380,15 +1536,8 @@ pub fn decode_range(
             let bit = bit as usize;
             batch.values.push(page.vals[bit]);
             batch.statuses.push(page.statuses[bit]);
-            batch
-                .notes
-                .try_reserve(page.footnotes[bit].len())
-                .map_err(|_| limit_exceeded("memory allocation failed for annotations"))?;
-            batch.notes.extend_from_slice(&page.footnotes[bit]);
-            batch.note_offsets.push(
-                i32::try_from(batch.notes.len())
-                    .map_err(|_| limit_exceeded("too many annotations in one batch"))?,
-            );
+            append_footnotes(&mut batch.notes, page.footnotes(bit))?;
+            batch.note_offsets.push(footnote_end(batch.notes.len())?);
         }
         row += length;
     }
@@ -1475,11 +1624,14 @@ mod tests {
                             &choices,
                             &counts,
                             range.clone(),
+                            CellColumns::default(),
                             target,
                             min_rows,
                         )
                         .unwrap()
                     });
+                    assert!(actual.status_codes.is_none() && actual.footnotes.is_none());
+                    let actual = actual.values;
                     let context = format!("{name}: {choices:?} rows {range:?} chunks {target}");
                     assert_eq!(actual.len(), expected.len(), "{context}");
                     assert_eq!(actual.nulls(), expected.nulls(), "{context}");
@@ -1504,6 +1656,82 @@ mod tests {
             let layout = build_descriptor_layout(&descriptor).unwrap();
             assert_parallel_matches_serial(&path.display().to_string(), &data, &layout);
         }
+    }
+
+    const ALL_COLUMNS: CellColumns = CellColumns {
+        status_codes: true,
+        footnotes: true,
+    };
+
+    /// The detailed stream walks pages with separate code, so it is the oracle
+    /// for the optional columns. Selections are looked up by native row.
+    #[test]
+    fn optional_columns_match_the_detailed_stream_on_training_corpus() {
+        use arrow::array::{Int16Array, UInt16Array};
+        let mut noted = 0;
+        for path in crate::test_data::files() {
+            let data = std::fs::read(&path).unwrap();
+            let descriptor = crate::descriptor::parse_descriptor(&data).unwrap();
+            let lay = build_descriptor_layout(&descriptor).unwrap();
+            let pages = DataPages::open(&data).unwrap();
+            let total = row_count(&lay).unwrap();
+            if total > 400_000 {
+                continue;
+            }
+            let cells = decode_range(&data, &lay, &pages, 0, total).unwrap();
+            noted += cells.notes.len();
+            for choices in selections(&lay.counts) {
+                let members: Vec<Vec<usize>> = choices
+                    .iter()
+                    .zip(&lay.counts)
+                    .map(|(choice, &count)| {
+                        choice
+                            .clone()
+                            .unwrap_or_else(|| (0..count as usize).collect())
+                    })
+                    .collect();
+                let mut native = vec![0usize];
+                for (axis, &count) in members.iter().zip(&lay.counts) {
+                    native = native
+                        .iter()
+                        .flat_map(|&row| axis.iter().map(move |&m| row * count as usize + m))
+                        .collect();
+                }
+                let counts: Vec<usize> = members.iter().map(Vec::len).collect();
+                for (range, target) in [
+                    (0..native.len(), 1),
+                    (0..native.len(), 64),
+                    (native.len() / 3..native.len() - native.len() / 5, 7),
+                ] {
+                    let actual = decode_selected_chunked(
+                        &data,
+                        &lay,
+                        &pages,
+                        &choices,
+                        &counts,
+                        range.clone(),
+                        ALL_COLUMNS,
+                        target,
+                        1,
+                    )
+                    .unwrap();
+                    let native = &native[range];
+                    let statuses =
+                        Int16Array::from_iter_values(native.iter().map(|&row| cells.statuses[row]));
+                    assert_eq!(actual.status_codes.unwrap(), statuses);
+                    let footnotes = actual.footnotes.unwrap();
+                    assert_eq!(footnotes.len(), native.len());
+                    for (index, &row) in native.iter().enumerate() {
+                        let span =
+                            cells.note_offsets[row] as usize..cells.note_offsets[row + 1] as usize;
+                        let list = footnotes.value(index);
+                        let list = list.as_any().downcast_ref::<UInt16Array>().unwrap();
+                        assert_eq!(list.values()[..], cells.notes[span], "{}", path.display());
+                    }
+                }
+            }
+        }
+        assert!(noted > 0 || crate::test_data::files().is_empty());
     }
 
     #[test]
@@ -1542,7 +1770,9 @@ mod tests {
             let counts: Vec<usize> = lay.counts.iter().map(|&c| c as usize).collect();
             let pages = DataPages::open(&data).unwrap();
             let choices = vec![None; counts.len()];
-            let array = decode_selected(&data, &lay, &pages, &choices, &counts, 3, 3).unwrap();
+            let array = decode_selected(&data, &lay, &pages, &choices, &counts, 3..3, ALL_COLUMNS)
+                .unwrap()
+                .values;
             assert_eq!(array.len(), 0);
         }
     }
@@ -1854,7 +2084,14 @@ mod tests {
             layout.slugs.iter().collect::<HashSet<_>>().len(),
             layout.slugs.len()
         );
-        for reserved in ["value", "status_code", "symbol", "status", "footnote_raw"] {
+        for reserved in [
+            "value",
+            "status_code",
+            "symbol",
+            "status",
+            "footnote_raw",
+            "footnote_numbers",
+        ] {
             assert!(!layout.slugs.iter().any(|slug| slug == reserved));
         }
         assert_eq!(layout.slugs.last().unwrap(), "language_2");
@@ -2026,25 +2263,55 @@ mod tests {
         }
     }
 
-    #[test]
-    fn extended_footnotes_preserve_multiple_raw_entries_in_order() {
-        let dims = [DimDesc {
-            name: "Items".into(),
-            count: 2,
-            type_code: 0,
-            double01: false,
-        }];
-        let layout = build_layout(&dims).unwrap();
-        let mut page = vec![0u8; 4 + 4096 + 12];
-        page[..4].copy_from_slice(&[0x22, 1, 6, 8]);
-        page[4100..4111].copy_from_slice(&[1, 8, 0, 2, 1, 2, 0, 0, 0, 3, 0]);
-        let cells = decode_page(&page, 0, &layout, page.len(), 3).unwrap();
-        assert_eq!(cells.footnotes[0], [0, 3]);
-        assert!(cells.footnotes[1].is_empty());
+    /// A page of one short per cell whose only extended record is `record`.
+    fn footnote_page(record: &[u8]) -> Vec<u8> {
+        let mut page = vec![0u8; 4100];
+        page.extend_from_slice(&[1, record.len() as u8, 0]);
+        page.extend_from_slice(record);
+        if !page.len().is_multiple_of(2) {
+            page.push(0);
+        }
+        let count = ((page.len() - 4) / 2) as u16;
+        page[..2].copy_from_slice(&[0x22, 1]);
+        page[2..4].copy_from_slice(&count.to_le_bytes());
+        page
     }
 
     #[test]
-    fn page_capacity_two_extended_records_and_five_bit_references() {
+    fn footnote_ids_are_packed_after_the_cell_entries() {
+        let layout = build_layout(&[DimDesc {
+            name: "Items".into(),
+            count: 8,
+            type_code: 0,
+            double01: false,
+        }])
+        .unwrap();
+        // Cell 0 has one footnote and cell 5 has two. The two-bit ids 0, 2 and
+        // 1 follow both entries.
+        let record = [2, 2, 2, 0, 1, 0, 0xa2, 0, 0b0010_0100];
+        let page = footnote_page(&record);
+        let cells = decode_page(&page, 0, &layout, page.len(), 3).unwrap();
+        assert_eq!(cells.footnotes(0), [1]);
+        assert_eq!(cells.footnotes(5), [3, 2]);
+        assert!((0..2048).all(|cell| [0, 5].contains(&cell) || cells.footnotes(cell).is_empty()));
+
+        for (at, byte, message) in [
+            (1, 3, "invalid footnote id width 3"),
+            (1, 8, "truncated footnote ids"),
+            (4, 9, "too many footnotes"),
+            (2, 3, "truncated footnote indices"),
+        ] {
+            let mut bad = record;
+            bad[at] = byte;
+            let page = footnote_page(&bad);
+            let error = decode_page(&page, 0, &layout, page.len(), 3).err().unwrap();
+            assert_eq!(error.kind(), crate::error::ErrorKind::Corrupt);
+            assert!(error.to_string().contains(message), "{error}");
+        }
+    }
+
+    #[test]
+    fn page_capacity_two_extended_records_and_footnote_limit() {
         let lay = build_layout(&[DimDesc {
             name: "Items".into(),
             count: 2048,
@@ -2060,8 +2327,9 @@ mod tests {
         let mut missing = vec![1, 1];
         missing.extend_from_slice(&[0; 256]);
         missing[257] = 1; // The final cell is missing with explicit code 1.
-        let notes = [2, 1, 2, 0, 0, 0, 255, 255]; // Cell 0/ref 0; cell 2047/ref 31.
-        page.extend_from_slice(&[2, 2, 1, 8, 0]);
+                          // One footnote on cell 0 and the native maximum of eight on cell 2047.
+        let notes = [2, 1, 2, 0, 1, 0, 0xe8, 0xff, 0b1010_1010, 0b1000_0000];
+        page.extend_from_slice(&[2, 2, 1, notes.len() as u8, 0]);
         page.extend_from_slice(&missing);
         page.extend_from_slice(&notes);
         if !page.len().is_multiple_of(2) {
@@ -2072,10 +2340,8 @@ mod tests {
         let cells = decode_page(&page, 0, &lay, page.len(), 3).unwrap();
         assert_eq!(cells.vals[2047], 123.0);
         assert_eq!(cells.statuses[2047], 1);
-        assert_eq!(cells.footnotes[0], [0]);
-        assert_eq!(cells.footnotes[2047], [u16::MAX]);
-        // The packed value splits into cell 2047 (high 11 bits) and ref 31 (low 5).
-        assert_eq!(u16::MAX >> 5, 2047);
+        assert_eq!(cells.footnotes(0), [2]);
+        assert_eq!(cells.footnotes(2047), [1, 2, 1, 2, 1, 2, 1, 2]);
         page[4100] = 3;
         assert!(decode_page(&page, 0, &lay, page.len(), 3)
             .err()

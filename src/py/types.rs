@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 
 use crate::arrow_export::stream_capsule;
 use crate::compact::{AxisProjection, CompactReader, Plan};
-use crate::decode::{build_descriptor_layout, Layout};
+use crate::decode::{build_descriptor_layout, CellColumns, Layout};
 use crate::error::{ErrorKind, IvtError};
 use crate::io::{SharedBytes, WeakSharedBytes};
 use crate::member_table::{AxisMembers, MemberTableInput};
@@ -255,7 +255,8 @@ pub struct Footnote {
     /// Display symbol identifying this annotation in the table legend.
     #[pyo3(get)]
     pub symbol: String,
-    /// Numeric legend entry code, or 0 if the code is unavailable.
+    /// 1-based legend position, or 0 if unavailable. The `footnote_numbers`
+    /// column of `to_arrow(footnotes=True)` holds these numbers.
     #[pyo3(get)]
     pub number: i64,
     /// Localized annotation description; either translation may be `None`.
@@ -294,8 +295,12 @@ pub struct MissingValue {
     #[pyo3(get)]
     pub description: LocalizedText,
     /// 1-based legend position, or None when unavailable. Code 1 is the default.
+    /// The status_code column of to_arrow(status_codes=True) holds these codes.
     #[pyo3(get)]
     pub code: Option<i64>,
+    /// True if the file stores this entry, False for Beyond's built-in entry.
+    #[pyo3(get)]
+    pub stored: bool,
 }
 
 impl From<CoreMissing> for MissingValue {
@@ -304,6 +309,7 @@ impl From<CoreMissing> for MissingValue {
             symbol: m.symbol,
             description: m.description.into(),
             code: m.code,
+            stored: m.stored,
         }
     }
 }
@@ -543,8 +549,9 @@ impl IvtMetadata {
     /// Summary: the kinds of missing value, not a count of missing cells. The
     /// list is empty if missing values are not enabled for the table. If they
     /// are enabled but the file stores no legend, it holds Beyond's built-in
-    /// "-" entry. Raises pyivt.IvtError on loading errors. Per-cell statuses
-    /// are not exported yet; a missing cell has a null value.
+    /// "-" entry, whose stored attribute is False. Raises pyivt.IvtError on
+    /// loading errors. to_arrow(status_codes=True) says which entry applies to
+    /// each missing cell.
     fn missing_values(&self) -> PyResult<Vec<MissingValue>> {
         let mut guard = self.inner.lock().unwrap();
         let vals = guard.missing_values().map_err(map_ivt_err)?;
@@ -724,16 +731,34 @@ impl Ivt {
     /// The result plus one copy of the file must fit `max_memory_bytes`
     /// (default 2 GiB), or pyivt.ResourceLimitError is raised. Each call builds
     /// new buffers that the reader does not retain.
-    #[pyo3(signature = (*, select=None, max_memory_bytes=DEFAULT_MEMORY_LIMIT, **dims))]
+    ///
+    /// `status_codes` adds an int16 `status_code` column: 0 for a published
+    /// value, the `MissingValue.code` of a stated reason, or -1 for a missing
+    /// cell without one. `footnotes` adds a `footnote_numbers` list column of
+    /// `Footnote.number` values.
+    #[pyo3(signature = (
+        *,
+        select=None,
+        status_codes=false,
+        footnotes=false,
+        max_memory_bytes=DEFAULT_MEMORY_LIMIT,
+        **dims
+    ))]
     fn to_arrow<'py>(
         slf: Bound<'py, Self>,
         py: Python<'py>,
         select: Option<Bound<'py, PyAny>>,
+        status_codes: bool,
+        footnotes: bool,
         max_memory_bytes: i64,
         dims: Option<Bound<'py, PyDict>>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let limit = memory_limit(max_memory_bytes)?;
-        let (plan, data) = Self::compact_plan(&slf, py, select, dims, limit)?;
+        let columns = CellColumns {
+            status_codes,
+            footnotes,
+        };
+        let (plan, data) = Self::compact_plan(&slf, py, select, dims, columns, limit)?;
         let this: &Self = &slf.borrow();
         let batch = py
             .allow_threads(|| -> Result<RecordBatch, IvtError> {
@@ -760,21 +785,27 @@ impl Ivt {
 
     /// Stream the to_arrow() table as a pyarrow.RecordBatchReader of at most
     /// batch_size rows per batch, in file order, with the same schema and
-    /// metadata. `select` works as in to_arrow(). One copy of the file plus two
+    /// metadata. `select`, `status_codes` and `footnotes` work as in
+    /// to_arrow(). One copy of the file plus two
     /// batches must fit `max_memory_bytes` (default 2 GiB). Batches are decoded
     /// on demand without the GIL; the stream keeps one reference to the file
     /// contents and no earlier batches.
     #[pyo3(signature = (
         *,
         select=None,
+        status_codes=false,
+        footnotes=false,
         batch_size=DEFAULT_BATCH_ROWS,
         max_memory_bytes=DEFAULT_MEMORY_LIMIT,
         **dims
     ))]
+    #[allow(clippy::too_many_arguments)]
     fn iter_batches<'py>(
         slf: Bound<'py, Self>,
         py: Python<'py>,
         select: Option<Bound<'py, PyAny>>,
+        status_codes: bool,
+        footnotes: bool,
         batch_size: usize,
         max_memory_bytes: i64,
         dims: Option<Bound<'py, PyDict>>,
@@ -783,7 +814,11 @@ impl Ivt {
             return Err(PyValueError::new_err("batch_size must be positive"));
         }
         let limit = memory_limit(max_memory_bytes)?;
-        let (plan, data) = Self::compact_plan(&slf, py, select, dims, limit)?;
+        let columns = CellColumns {
+            status_codes,
+            footnotes,
+        };
+        let (plan, data) = Self::compact_plan(&slf, py, select, dims, columns, limit)?;
         let layout = slf.borrow().layout.clone();
         let reader =
             CompactReader::new(data, layout, plan, batch_size, limit).map_err(map_ivt_err)?;
@@ -1084,6 +1119,7 @@ impl Ivt {
         py: Python<'py>,
         select: Option<Bound<'py, PyAny>>,
         dims: Option<Bound<'py, PyDict>>,
+        columns: CellColumns,
         limit: usize,
     ) -> PyResult<(Plan, SharedBytes)> {
         let projection: Vec<AxisProjection> = py
@@ -1097,7 +1133,7 @@ impl Ivt {
             ("pyivt.table_id".into(), table_id),
             ("pyivt.dimension_encoding".into(), "one_based_index".into()),
         ]);
-        let plan = Plan::new(&this.layout, projection, metadata).map_err(map_ivt_err)?;
+        let plan = Plan::new(&this.layout, projection, columns, metadata).map_err(map_ivt_err)?;
         preflight_limit(this.file_size()?, limit)?;
         let data = py
             .allow_threads(|| this.ensure_data())

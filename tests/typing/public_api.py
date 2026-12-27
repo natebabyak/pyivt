@@ -41,9 +41,14 @@ def sample(path: Path) -> None:
     assert_type(meta.footnotes[0].number, int)
     assert_type(meta.missing_values, list[pyivt.MissingValue])
     assert_type(meta.missing_values[0].code, int | None)
+    assert_type(meta.missing_values[0].stored, bool)
 
     assert_type(ivt.to_arrow(select=selection), pa.Table)
     assert_type(ivt.to_arrow(max_memory_bytes=4 << 30), pa.Table)
+    assert_type(ivt.to_arrow(status_codes=True, footnotes=True), pa.Table)
+    assert_type(
+        ivt.iter_batches(status_codes=True, footnotes=True), pa.RecordBatchReader
+    )
     with ivt.iter_batches(
         batch_size=1000, max_memory_bytes=1 << 30, select=selection
     ) as reader:

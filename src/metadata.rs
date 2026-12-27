@@ -128,6 +128,8 @@ pub struct MissingValue {
     pub symbol: String,
     pub description: LocalizedText,
     pub code: Option<i64>,
+    /// False for Beyond's built-in entry, which is not in the file.
+    pub stored: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -1040,6 +1042,7 @@ pub fn status_legend(data: &[u8]) -> Vec<MissingValue> {
             fr: Some("Valeur manquante par défaut".into()),
         },
         code: Some(DEFAULT_STATUS_CODE),
+        stored: false,
     }]
 }
 
@@ -1127,6 +1130,7 @@ fn legend_values(data: &[u8], slot: usize, trim_short_period: bool) -> Vec<Missi
             symbol: symbol.unwrap(),
             description: LocalizedText { en, fr },
             code: Some(code as i64),
+            stored: true,
         });
     }
     out

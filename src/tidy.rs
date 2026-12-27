@@ -1,15 +1,15 @@
 //! Long/tidy table construction from decoded cells + metadata.
 
-use crate::decode::{CellBatch, Layout, UNSTATED_STATUS};
+use crate::decode::{footnote_list, CellBatch, Layout, UNSTATED_STATUS};
 use crate::error::{corrupt_record, IvtError};
 use crate::members::{read_typed_members, MemberValues};
 use crate::metadata::{MissingValue, DEFAULT_STATUS_CODE};
 use arrow::array::builder::StringDictionaryBuilder;
 use arrow::array::{
-    Array, ArrayRef, Date32Array, DictionaryArray, Float64Array, Int32Array, Int64Array, ListArray,
-    StringArray, UInt16Array,
+    Array, ArrayRef, Date32Array, DictionaryArray, Float64Array, Int32Array, Int64Array,
+    StringArray,
 };
-use arrow::buffer::{NullBuffer, OffsetBuffer};
+use arrow::buffer::NullBuffer;
 use arrow::compute::take;
 use arrow::datatypes::{Field, Int32Type, Schema, SchemaRef};
 use arrow::record_batch::RecordBatch;
@@ -97,11 +97,16 @@ impl TidySchema {
         memory_limit: usize,
     ) -> Result<Self, IvtError> {
         let _profile = crate::profile::Stage::new("prepare_member_arrays");
-        let mut used: HashSet<String> =
-            ["value", "status_code", "symbol", "status", "footnote_raw"]
-                .into_iter()
-                .map(str::to_owned)
-                .collect();
+        let mut used: HashSet<String> = [
+            "value",
+            "status_code",
+            "symbol",
+            "status",
+            "footnote_numbers",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
         for slug in &lay.slugs {
             if !used.insert(slug.clone()) {
                 return Err(IvtError::Parse(format!(
@@ -183,7 +188,7 @@ impl TidySchema {
             Field::new("symbol", symbols.data.data_type().clone(), true),
             Field::new("status", descriptions.data.data_type().clone(), true),
             Field::new(
-                "footnote_raw",
+                "footnote_numbers",
                 DataType::List(Arc::new(Field::new("item", DataType::UInt16, true))),
                 false,
             ),
@@ -239,15 +244,7 @@ impl TidySchema {
         )));
         arrays.push(self.symbols.array(&keys)?);
         arrays.push(self.descriptions.array(&keys)?);
-        arrays.push(Arc::new(
-            ListArray::try_new(
-                Arc::new(Field::new("item", arrow::datatypes::DataType::UInt16, true)),
-                OffsetBuffer::new(cells.note_offsets.into()),
-                Arc::new(UInt16Array::from(cells.notes)),
-                None,
-            )
-            .map_err(IvtError::from)?,
-        ));
+        arrays.push(Arc::new(footnote_list(cells.note_offsets, cells.notes)?));
         RecordBatch::try_new(Arc::clone(&self.schema), arrays).map_err(IvtError::from)
     }
 }
@@ -280,6 +277,7 @@ mod tests {
             symbol: format!("s{code}"),
             description: Default::default(),
             code: Some(code),
+            stored: true,
         };
         let keys = status_keys(&[entry(1), entry(3)]);
         assert_eq!(keys[&1], 0);

@@ -73,10 +73,11 @@ as `-` in mode 3 and as `0.0` in mode 1.
 | | File Summary / Beyond | pyivt |
 | --- | --- | --- |
 | Legend | "Missing Values" table | `metadata.missing_values`: same symbols and descriptions |
+| Legend origin | not shown | `MissingValue.stored`: false for the built-in entry |
 | Legend code | not shown | `MissingValue.code`: 1-based legend position |
 | Size | "Number of Datapoints" | `metadata.number_of_datapoints`, saturating at `2**63 - 1` |
 | Missing cell | a legend symbol | null `value` in `to_arrow()` and `iter_batches()` |
-| Reason of a cell | the symbol's description | private stream only; the public API is still planned |
+| Reason of a cell | the symbol's description | `status_code` from `to_arrow(status_codes=True)`: `MissingValue.code`, or `-1` if unstated |
 
 All 317,020 cells of 98100015 agree with Beyond's export, as do the displayed
 slices of `00060208`, `EDDTAB39` and 98100017. The references are in
@@ -86,14 +87,12 @@ slices of `00060208`, `EDDTAB39` and 98100017. The references are in
 
 - **A status beyond the legend.** Beyond itself fails on such a cell. pyivt
   gives a null value with no symbol. No file in the corpus contains one.
-- **Stated and unstated defaults look the same in Beyond.** The private stream
-  keeps them apart as status 1 and `-1`; the symbol is the same.
-- **The public `value` column has one kind of null.** It does not say which
-  legend entry applies, because the public per-cell status API is not designed.
+- **Stated and unstated defaults look the same in Beyond.** `status_code` keeps
+  them apart as 1 and `-1`; the symbol is the same.
 
 ## Limits
 
-- Only displayed slices were compared, apart from 98100015 here and `00060104`
+- Only displayed slices were compared with Beyond, apart from 98100015 here and `00060104`
   in the [legacy references](../../tests/fixtures/legacy/README.md). The zero
   cells of `EMPLOY1` were not displayed; they follow the rule above.
 - `Products.ivt`, `People.ivt` and `Sample.ivt` are the only original mode 1

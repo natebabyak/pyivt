@@ -148,7 +148,11 @@ class Footnote:
         """Display symbol identifying this annotation in the table legend."""
     @property
     def number(self) -> int:
-        """Numeric legend entry code, or 0 if the code is unavailable."""
+        """1-based legend position, or 0 if unavailable.
+
+        The `footnote_numbers` column of `to_arrow(footnotes=True)` holds
+        these numbers.
+        """
     @property
     def description(self) -> LocalizedText:
         """Localized annotation description; either translation may be `None`."""
@@ -175,7 +179,13 @@ class MissingValue:
         """English and French descriptions; either translation may be None."""
     @property
     def code(self) -> int | None:
-        """1-based legend position, or None when unavailable. Code 1 is the default."""
+        """1-based legend position, or None when unavailable. Code 1 is the default.
+
+        The status_code column of to_arrow(status_codes=True) holds these codes.
+        """
+    @property
+    def stored(self) -> bool:
+        """True if the file stores this entry, False for Beyond's built-in entry."""
 
 class Geographies:
     """Parallel geography member lists from IvtMetadata.geographies.
@@ -320,8 +330,9 @@ class IvtMetadata:
         Summary: the kinds of missing value, not a count of missing cells. The
         list is empty if missing values are not enabled for the table. If they
         are enabled but the file stores no legend, it holds Beyond's built-in
-        "-" entry. Raises pyivt.IvtError on loading errors. Per-cell statuses
-        are not exported yet; a missing cell has a null value.
+        "-" entry, whose stored attribute is False. Raises pyivt.IvtError on
+        loading errors. to_arrow(status_codes=True) says which entry applies to
+        each missing cell.
         """
 
 class _Layout:
@@ -379,6 +390,8 @@ class Ivt:
         /,
         *,
         select: Mapping[str, object] | None = None,
+        status_codes: bool = False,
+        footnotes: bool = False,
         max_memory_bytes: int = 2_147_483_648,
     ) -> pa.Table:
         """Return 1-based member positions and nullable float64 values as a table.
@@ -394,6 +407,12 @@ class Ivt:
         identical calls return equal but independent tables. A reader opened
         from a path reads the file for each export and does not keep it.
 
+        `status_codes=True` adds an int16 `status_code` column after `value`:
+        0 for a published value, the `MissingValue.code` of a reason that the
+        file states, or -1 for a missing cell without a stated reason.
+        `footnotes=True` adds a `footnote_numbers` column, a list per cell of
+        `Footnote.number` values, empty when the cell has no footnote.
+
         The result plus one copy of the file must fit `max_memory_bytes`
         (default 2 GiB). Larger selections raise pyivt.ResourceLimitError:
         raise the limit, or stream them with iter_batches(). A limit that is
@@ -406,7 +425,13 @@ class Ivt:
     @overload
     @deprecated("Pass dimensions as select={...} instead of keyword arguments.")
     def to_arrow(
-        self, /, *, max_memory_bytes: int = 2_147_483_648, **dims: object
+        self,
+        /,
+        *,
+        status_codes: bool = False,
+        footnotes: bool = False,
+        max_memory_bytes: int = 2_147_483_648,
+        **dims: object,
     ) -> pa.Table:
         """Deprecated: pass dimensions as `select={...}`."""
     @overload
@@ -415,14 +440,16 @@ class Ivt:
         /,
         *,
         select: Mapping[str, object] | None = None,
+        status_codes: bool = False,
+        footnotes: bool = False,
         batch_size: int = 1_048_576,
         max_memory_bytes: int = 2_147_483_648,
     ) -> pa.RecordBatchReader:
         """Stream the to_arrow() table as record batches of at most batch_size rows.
 
-        Takes the same `select` as to_arrow(). Batches arrive in file order
-        and share to_arrow()'s schema and metadata, so concatenating them
-        equals to_arrow(select=...). Each batch is decoded when the consumer
+        Takes the same `select`, `status_codes` and `footnotes` as to_arrow().
+        Batches arrive in file order and share to_arrow()'s schema and metadata,
+        so concatenating them equals to_arrow() with the same options. Each batch is decoded when the consumer
         asks for it, without holding the GIL. Memory stays near one copy of
         the file plus about two batches, whatever the total row count.
 
@@ -448,6 +475,8 @@ class Ivt:
         self,
         /,
         *,
+        status_codes: bool = False,
+        footnotes: bool = False,
         batch_size: int = 1_048_576,
         max_memory_bytes: int = 2_147_483_648,
         **dims: object,
