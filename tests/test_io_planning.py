@@ -15,6 +15,7 @@ from pathlib import Path
 
 import pyivt
 import pytest
+from metadata_helpers import snapshot
 
 _FIXTURES = Path(__file__).parent / "fixtures"
 _HELDOUT = Path(os.environ.get("PYIVT_HELDOUT_DIR", ".cache/heldout"))
@@ -24,33 +25,14 @@ _HELDOUT = Path(os.environ.get("PYIVT_HELDOUT_DIR", ".cache/heldout"))
 _MAX_OPEN_READ_OPS = 20
 
 
-def _snapshot(value, depth=0):
-    """Every public, non-callable attribute, recursively, for exact comparison."""
-    if value is None or isinstance(value, (bool, int, float, str)):
-        return value
-    if isinstance(value, (list, tuple)):
-        return [_snapshot(item, depth + 1) for item in value]
-    if isinstance(value, dict):
-        return {str(k): _snapshot(v, depth + 1) for k, v in value.items()}
-    assert depth < 10, f"unexpected nesting at {type(value).__name__}"
-    out = {"type": type(value).__name__}
-    for name in dir(value):
-        if name.startswith("_"):
-            continue
-        attribute = getattr(value, name)
-        if not callable(attribute):
-            out[name] = _snapshot(attribute, depth + 1)
-    return out
-
-
 def _assert_planned_open(path: Path) -> tuple[int, int]:
     ivt = pyivt.open(path)
     _, read_ops, _, _ = ivt.metadata._io_metrics()
     assert read_ops <= _MAX_OPEN_READ_OPS
-    snapshot = _snapshot(ivt.metadata)
+    before = snapshot(ivt.metadata)
     # Lazy members, geographies and legends come from the catalog read at open.
     assert ivt.metadata._io_metrics()[1] == read_ops
-    assert snapshot == _snapshot(pyivt.open(path.read_bytes()).metadata)
+    assert before == snapshot(pyivt.open(path.read_bytes()).metadata)
     assert ivt._member_fields()[0] == pyivt.open(path.read_bytes())._member_fields()[0]
     return read_ops, ivt.metadata._io_metrics()[1] - read_ops
 

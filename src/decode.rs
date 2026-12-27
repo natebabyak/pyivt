@@ -6,6 +6,7 @@ use crate::error::{corrupt_record, limit_exceeded, unsupported_record, Context, 
 use crate::header::{HDR_DIR_PTR, HDR_MASTER_PTR, MARKER_WIDTHS};
 use crate::metadata_directory::MetadataDirectory;
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 pub const PRES_BITS: i64 = 2048;
 
@@ -636,6 +637,15 @@ fn decode_page(
     decode_page_impl(data, off, _lay, size, mode, true)
 }
 
+/// Value pages this process has decoded, blank ones included. Every cell value
+/// passes through `decode_page_impl`, so tests use this to show that a
+/// metadata read decodes none (NAT-544).
+static VALUE_PAGES_DECODED: AtomicU64 = AtomicU64::new(0);
+
+pub fn value_pages_decoded() -> u64 {
+    VALUE_PAGES_DECODED.load(Ordering::Relaxed)
+}
+
 fn decode_page_impl(
     data: &[u8],
     off: usize,
@@ -644,6 +654,7 @@ fn decode_page_impl(
     mode: u16,
     keep_notes: bool,
 ) -> Result<PageCells, IvtError> {
+    VALUE_PAGES_DECODED.fetch_add(1, Ordering::Relaxed);
     let raw = data
         .get(
             off..off

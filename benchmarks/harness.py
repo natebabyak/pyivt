@@ -17,7 +17,12 @@ from statistics import median
 
 ROOT = Path(__file__).resolve().parent.parent
 BACKENDS = ("canivt", "pyivt")
-OPERATIONS = ("metadata", "arrow")
+# Operations that only pyivt can time separately.
+PYIVT_OPERATIONS = ("summary", "summary-repeat", "lazy")
+OPERATIONS = (*PYIVT_OPERATIONS, "metadata", "arrow")
+# These open the file before timing starts, so a cold cache cannot apply.
+WARM_ONLY_OPERATIONS = ("summary-repeat", "lazy")
+INPUT_SUFFIXES = (".ivt", ".zip")
 
 
 class BackendUnavailable(RuntimeError):
@@ -27,7 +32,11 @@ class BackendUnavailable(RuntimeError):
 def discover_files(directory: Path) -> list[Path]:
     """Discover recursively, including upper-case extensions, in stable order."""
     return sorted(
-        (p for p in directory.rglob("*") if p.is_file() and p.suffix.lower() == ".ivt"),
+        (
+            p
+            for p in directory.rglob("*")
+            if p.is_file() and p.suffix.lower() in INPUT_SUFFIXES
+        ),
         key=lambda p: p.relative_to(directory).as_posix(),
     )
 
@@ -41,6 +50,10 @@ def worker_command(
 ) -> list[str]:
     if backend not in BACKENDS or operation not in OPERATIONS:
         raise ValueError(f"Unknown benchmark: {backend}/{operation}")
+    if backend == "canivt" and operation in PYIVT_OPERATIONS:
+        raise BackendUnavailable(f"canivt has no separate {operation} operation")
+    if backend == "canivt" and path.suffix.lower() == ".zip":
+        raise BackendUnavailable("canivt benchmarks read .ivt files only")
     command = [
         sys.executable,
         "-m",
@@ -57,9 +70,15 @@ def worker_command(
 
 
 def measure(
-    command: list[str], *, timeout: float = 300, sample_interval: float = 0.001
+    command: list[str],
+    *,
+    timeout: float = 300,
+    sample_interval: float = 0.001,
+    before_run: Callable[[], None] | None = None,
 ) -> dict:
     """One fresh worker; imports precede READY, output stays alive through ACK.
+
+    ``before_run`` is called after READY and just before the timed work starts.
 
     RSS is sampled externally, so native Rust/R/Arrow allocations are included.
     The sampled peak is a lower bound, not an allocation profiler's exact peak.
@@ -121,6 +140,8 @@ def measure(
             ready = receive()
             if ready.get("ready") is not True:
                 raise RuntimeError(f"Unexpected worker readiness: {ready}")
+            if before_run is not None:
+                before_run()
             # Windows venv Python can be a launcher. The worker
             # reports the PID that actually owns Rust/R/Arrow allocations.
             monitored = psutil.Process(ready["pid"])

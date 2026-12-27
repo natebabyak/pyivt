@@ -68,6 +68,25 @@ export LD_LIBRARY_PATH="$("$PYO3_PYTHON" -c 'import sysconfig; print(sysconfig.g
 cargo test
 ```
 
+`tests/test_metadata_only_path.py` fails if opening a table or reading its
+metadata decodes cell values or reads more of the file than recorded there.
+
+## Run the benchmarks
+
+Benchmarks run outside CI. Build with `--release` first, then give them a
+directory of `.ivt` and `.zip` files.
+
+```sh
+uv run --no-sync pytest benchmarks/test_metadata.py --ivt-backends pyivt \
+  --ivt-data-dir data --ivt-rounds 10 --ivt-cache warm --ivt-report report.json
+```
+
+On Windows and Linux, `--ivt-cache cold` requests eviction of each input
+from the operating system's cache before every round. See the
+[metadata baselines](docs/benchmarks/metadata-read.md) for the timing
+boundaries and cache conditions. `benchmarks/test_arrow.py` measures exports.
+The optional `canivt` backend needs R.
+
 ## Lint
 
 CI runs all of these and fails on any warning:

@@ -8,7 +8,10 @@ from pathlib import Path
 
 import pytest
 
+from benchmarks.file_cache import prepare_file_cache
 from benchmarks.harness import (
+    OPERATIONS,
+    PYIVT_OPERATIONS,
     ROOT,
     BackendUnavailable,
     discover_files,
@@ -17,8 +20,14 @@ from benchmarks.harness import (
 )
 
 
-@pytest.mark.parametrize("backend", ["pyivt", "canivt"])
-@pytest.mark.parametrize("operation", ["metadata", "arrow"])
+@pytest.mark.parametrize(
+    "backend,operation",
+    [
+        *(("pyivt", operation) for operation in OPERATIONS),
+        ("canivt", "metadata"),
+        ("canivt", "arrow"),
+    ],
+)
 def test_benchmark_uses_python_worker(backend, operation, tmp_path):
     source = tmp_path / "a table with spaces.ivt"
     library = tmp_path / "R library"
@@ -40,6 +49,49 @@ def test_benchmark_rejects_unknown_workload(backend, operation):
         worker_command(backend, operation, Path("input.ivt"))
 
 
+@pytest.mark.parametrize(
+    "operation,name",
+    [*((op, "a.ivt") for op in PYIVT_OPERATIONS), ("metadata", "a.zip")],
+)
+def test_canivt_skips_workloads_it_cannot_run(operation, name):
+    with pytest.raises(BackendUnavailable, match="canivt"):
+        worker_command("canivt", operation, Path(name))
+
+
+def test_file_cache_states_leave_contents_unchanged(tmp_path):
+    source = tmp_path / "table.ivt"
+    source.write_bytes(b"x" * 100_000)
+    prepare_file_cache(source, "warm")
+    try:
+        prepare_file_cache(source, "cold")
+    except BackendUnavailable:
+        assert sys.platform not in ("win32", "linux")
+    assert source.read_bytes() == b"x" * 100_000
+    with pytest.raises(ValueError, match="Unknown cache state"):
+        prepare_file_cache(source, "tepid")
+
+
+def test_metadata_worker_separates_summary_from_member_labels():
+    pytest.importorskip("psutil")
+    source = ROOT / "tests" / "fixtures" / "zip" / "98100001.zip"
+    for operation in (*PYIVT_OPERATIONS, "metadata"):
+        sample = measure(worker_command("pyivt", operation, source))
+        assert sample["product_id"] == "98100001"
+        assert sample["value_pages_decoded"] == 0
+        if operation in ("summary", "summary-repeat"):
+            assert sample["loaded_fields"] == []
+            assert "member_labels" not in sample
+        else:
+            assert sample["dimensions"] == 2
+            assert sample["member_labels"] == 50
+        if operation == "lazy":
+            assert sample["loaded_fields"] == ["dimensions"]
+            assert sample["bytes_read"] == sample["read_ops"] == 0
+        else:
+            assert sample["bytes_read"] > 0
+            assert sample["read_ops"] > 0
+
+
 def test_canivt_worker_missing_rpy2_is_unavailable():
     with pytest.raises(BackendUnavailable, match="rpy2"):
         run_worker(
@@ -54,7 +106,7 @@ def test_canivt_worker_missing_rpy2_is_unavailable():
 
 @pytest.mark.parametrize("operation", ["metadata", "arrow"])
 def test_canivt_worker_embeds_r(operation):
-    sources = discover_files(ROOT / "data")
+    sources = [p for p in discover_files(ROOT / "data") if p.suffix.lower() == ".ivt"]
     if not sources:
         pytest.skip("No IVT fixtures available")
     pytest.importorskip("psutil")
@@ -76,12 +128,13 @@ def test_canivt_worker_embeds_r(operation):
 
 def test_benchmark_discovery(tmp_path):
     (tmp_path / "nested").mkdir()
-    for name in ("b.ivt", "a.IVT", "nested/a.ivt", "ignore.parquet"):
+    for name in ("b.ivt", "a.IVT", "nested/a.ivt", "c.zip", "ignore.parquet"):
         (tmp_path / name).touch()
     (tmp_path / "directory.ivt").mkdir()
     assert [p.relative_to(tmp_path).as_posix() for p in discover_files(tmp_path)] == [
         "a.IVT",
         "b.ivt",
+        "c.zip",
         "nested/a.ivt",
     ]
     assert discover_files(tmp_path / "absent") == []
@@ -177,8 +230,8 @@ def test_benchmark_report_records_each_discovered_failure(tmp_path):
     )
     assert process.returncode == 1, process.stdout + process.stderr
     results = json.loads(report.read_text(encoding="utf-8"))["results"]
-    assert len(results) == 2
-    assert {result["operation"] for result in results} == {"metadata", "arrow"}
+    assert len(results) == len(OPERATIONS)
+    assert {result["operation"] for result in results} == set(OPERATIONS)
     assert all(result["status"] == "failed" for result in results)
-    assert all(result["file"] == str(source) for result in results)
+    assert all(result["file"] == "nested/invalid.IVT" for result in results)
     assert all("CorruptFileError" in result["reason"] for result in results)

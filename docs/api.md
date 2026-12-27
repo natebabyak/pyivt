@@ -234,7 +234,11 @@ across fields, so related fields can mark "absent" differently, as
 
 ### `IvtMetadata`
 
-Available after `open()`: `product_id`, `title`, `universe`, `notes`,
+Reading metadata does not decode cell values, hash the file or import PyArrow.
+`open()` reads the records these properties need. Accessing them later
+requires no further file reads.
+
+`open()` parses the summary fields `product_id`, `title`, `universe`, `notes`,
 `version` (the IVT format version, not pyivt's), `signature`, `author`,
 `category`, `keywords`, `number_of_datapoints`, `frequency`
 (`"monthly"`, `"quarterly"`, `"semi_annual"`, `"annual"` or `None`),
@@ -242,12 +246,20 @@ Available after `open()`: `product_id`, `title`, `universe`, `notes`,
 stored in the file, or `None` if the file has no usable table settings;
 filesystem permissions are ignored).
 
-Loaded on first access and cached; these can raise `IvtError`:
+The following properties are parsed on first access and cached. They can
+raise `IvtError` if parsing fails.
 
 - `dimensions: list[Dimension]` in file order.
 - `geographies: Geographies`.
 - `footnotes: list[Footnote]` in legend order.
 - `missing_values: list[MissingValue]` in legend order.
+
+For a raw IVT path, a table with many member labels can take longer to open
+than a much larger file with few labels. Each access to `dimensions` or
+`geographies` returns a fresh snapshot, so keep the result when using it in
+a loop. For a ZIP, `open()` first extracts the entire IVT to a temporary file.
+If you open the same table repeatedly, extract it once and pass the IVT path.
+See the [metadata benchmarks](benchmarks/metadata-read.md).
 
 ### `Dimension`
 
