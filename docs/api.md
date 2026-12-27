@@ -104,8 +104,8 @@ Returned by `open()`; it cannot be constructed directly and needs no
 | Member | Returns | Notes |
 | --- | --- | --- |
 | `metadata` | `IvtMetadata` | The same object on every access. |
-| `to_arrow(*, select=None, max_memory_bytes=2**31)` | `pyarrow.Table` | The whole selection at once. |
-| `iter_batches(*, select=None, batch_size=1_048_576, max_memory_bytes=2**31)` | `pyarrow.RecordBatchReader` | The same table, streamed. |
+| `to_arrow(*, select=None, status_codes=False, footnotes=False, max_memory_bytes=2**31)` | `pyarrow.Table` | The whole selection at once. |
+| `iter_batches(*, select=None, status_codes=False, footnotes=False, batch_size=1_048_576, max_memory_bytes=2**31)` | `pyarrow.RecordBatchReader` | The same table, streamed. |
 | `to_member_table(*, select=None, language="en")` | `pyarrow.Table` | Member lookup. No cells are decoded. |
 
 ### Selecting dimensions
@@ -134,7 +134,7 @@ will be removed in a later minor release. Combining keyword dimensions with
 `select` raises `TypeError`. Keyword selection was replaced because a slug
 could collide with an option such as `batch_size`.
 
-### `to_arrow(*, select=None, max_memory_bytes=2_147_483_648)`
+### `to_arrow(*, select=None, status_codes=False, footnotes=False, max_memory_bytes=2_147_483_648)`
 
 Returns one row per selected cell in file order. There is one unsigned
 integer column per retained dimension, named by its slug and holding member
@@ -149,11 +149,27 @@ pages. It is not the SHA-256 of the file bytes and does not check the file's
 integrity.
 
 A null `value` is a missing cell: one that Beyond 20/20 displays as a symbol
-such as `..` instead of a number. All missing cells look the same; the symbol is
-not exported. See [Missing values](#missing-values).
+such as `..` instead of a number. To export the reason too, pass
+`status_codes=True`. See [Missing values](#missing-values).
+
+Two options add columns after `value`. Without them, the schema is as described
+above.
+
+| Option | Column | Type | Content |
+| --- | --- | --- | --- |
+| `status_codes=True` | `status_code` | `int16`, never null | 0 for a published value, the `MissingValue.code` of a stated reason, or -1 for a missing cell whose reason the file does not state |
+| `footnotes=True` | `footnote_numbers` | `list<uint16>`, never null | the `Footnote.number` of each footnote on the cell, in the order stored in the file; an empty list if there are none |
+
+```python
+table = ivt.to_arrow(status_codes=True, footnotes=True)
+reasons = {entry.code: entry.symbol for entry in meta.missing_values}
+notes = {note.number: note.description.en for note in meta.footnotes}
+```
 
 The result plus one copy of the file must fit `max_memory_bytes`, an
-estimate in bytes that defaults to 2 GiB. Larger selections raise
+estimate in bytes that defaults to 2 GiB. The estimate adds 2 bytes per row for
+`status_codes` and 20 for `footnotes`, enough for the 8 footnotes a cell can
+hold. Larger selections raise
 `ResourceLimitError`; raise the limit, or stream them with `iter_batches()`.
 A limit that is not positive raises `ValueError`.
 
@@ -163,11 +179,11 @@ environment variable before the first export, for example `RAYON_NUM_THREADS=1`
 in each process of a multi-process job. The output does not depend on the number
 of workers.
 
-### `iter_batches(*, select=None, batch_size=1_048_576, max_memory_bytes=2_147_483_648)`
+### `iter_batches(*, select=None, status_codes=False, footnotes=False, batch_size=1_048_576, max_memory_bytes=2_147_483_648)`
 
-Streams the `to_arrow(select=...)` table as a `pyarrow.RecordBatchReader` of
+Streams the `to_arrow()` table for the same options as a `pyarrow.RecordBatchReader` of
 at most `batch_size` rows per batch. Batches keep file order and the same
-schema and metadata, so concatenating them equals `to_arrow(select=...)`.
+schema and metadata, so concatenating them equals `to_arrow()`.
 Memory stays near one copy of the file plus about two batches, which must
 fit `max_memory_bytes`. The reader
 supports the Arrow C stream protocol, so Polars and DuckDB can read
@@ -258,13 +274,28 @@ Parallel lists for the geographic axis: `member_id`, `geo_label`
 
 ### `Footnote`
 
-`symbol`, `number` (0 when the file has no number) and `description`
-(`LocalizedText`).
+`symbol`, `number` (the 1-based legend position, or 0 when there is none) and
+`description` (`LocalizedText`).
+
+### Footnotes and notes
+
+A file can attach text at four levels:
+
+| Attached to | Where to read it |
+| --- | --- |
+| A cell | `footnote_numbers` from `to_arrow(footnotes=True)`, explained by `metadata.footnotes` |
+| A member | the `_Description` (English) and `_ItemNotes2` (French) columns of `to_member_table()`, when the file has them |
+| A dimension | `Dimension.notes` |
+| The table | `metadata.notes` |
+
+`metadata.footnotes` lists kinds of footnote, including ones that no cell uses.
+Version 2 files do not store cell footnotes.
 
 ### `MissingValue`
 
-`symbol`, `description` (`LocalizedText`) and `code` (the 1-based legend
-position, or `None` when there is none).
+`symbol`, `description` (`LocalizedText`), `code` (the 1-based legend position, or
+`None` when there is none) and `stored` (`True` if the file stores the entry,
+`False` for Beyond's built-in entry).
 
 ### Missing values
 
@@ -273,7 +304,7 @@ table in Beyond 20/20's File Summary:
 
 - It is empty if missing values are not enabled for the table.
 - If they are enabled but the file stores no legend, it holds one entry, Beyond's
-  built-in `-`, "Default Missing Value".
+  built-in `-`, "Default Missing Value", with `stored` set to `False`.
 - It lists kinds of missing value, including ones that no cell uses. Like the
   File Summary, it does not count missing cells.
 
@@ -283,9 +314,12 @@ member combination, missing cells included. It equals the row count of a full
 File Summary has no such figure.
 
 Entry 1 is the default. Beyond shows it for a missing cell whose reason the file
-does not state, which can happen in tables of any age. A cell whose status is
-not in the legend has no symbol, and Beyond cannot display it; pyivt still
-exports a null. See [the evidence](investigations/missing-values.md).
+does not state, which can happen in tables of any age. `status_code` keeps the
+two apart: 1 means that the file states reason 1, and -1 means that it states no
+reason. To label cells as Beyond does, treat -1 as 1. A cell whose status is not
+in the legend has no symbol, and Beyond cannot display it; pyivt still exports a
+null `value` and the stored code. See
+[the evidence](investigations/missing-values.md).
 
 ### `LocalizedText` and `LocalizedLabels`
 
@@ -411,8 +445,6 @@ migration steps.
 
 ## Planned
 
-Per-cell statuses and footnotes are not in the public exports yet, so a null
-`value` does not say which `missing_values` entry applies. The aim
-is for everything Beyond 20/20 shows for a table to be reachable from pyivt;
-the shape of that API is still being designed, so these parts can change
-before 1.0.0.
+The [field coverage report](investigations/field-coverage.md) compares what IVT
+files encode with what pyivt exposes. The known gaps are text in languages other
+than English and French, and a few fields whose meaning is not established yet.

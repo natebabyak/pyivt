@@ -74,9 +74,10 @@ pq.write_table(members, "98100001.members.parquet")
 ```
 
 `to_arrow()` has one row per cell. Dimension columns hold 1-based member
-positions, and a null `value` is a missing cell. `to_member_table()` has the
-label and native attributes of each member. Use `to_member_table(language="fr")`
-for French labels.
+positions, and a null `value` is a missing cell. To export why a cell is missing
+and which footnotes it has, pass `status_codes=True` and `footnotes=True`.
+`to_member_table()` has the label and native attributes of each member. Use
+`to_member_table(language="fr")` for French labels.
 
 For a table too large to build at once, stream it:
 
