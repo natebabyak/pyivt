@@ -10,15 +10,56 @@ import pyivt
 if TYPE_CHECKING:
     import pyarrow as pa
 
+# Fields that open() has already parsed.
+SUMMARY_FIELDS = (
+    "product_id",
+    "title",
+    "universe",
+    "notes",
+    "version",
+    "signature",
+    "author",
+    "category",
+    "keywords",
+    "number_of_datapoints",
+    "frequency",
+    "start_date",
+    "end_date",
+    "read_only",
+)
+# Fields parsed on first access, including every member label.
+LAZY_FIELDS = ("dimensions", "geographies", "footnotes", "missing_values")
 
-def extract_metadata_with_pyivt(path: Path) -> pyivt.IvtMetadata:
+
+def read_fields(metadata: pyivt.IvtMetadata, fields: tuple[str, ...]) -> None:
+    for name in fields:
+        getattr(metadata, name)
+
+
+def open_summary(path: Path) -> pyivt.IvtMetadata:
     metadata = pyivt.open(path).metadata
-    # Returning .metadata alone only measures opening the summary.
-    _ = metadata.dimensions
-    _ = metadata.geographies
-    _ = metadata.footnotes
-    _ = metadata.missing_values
+    read_fields(metadata, SUMMARY_FIELDS)
     return metadata
+
+
+def read_dimensions(metadata: pyivt.IvtMetadata) -> dict[str, int]:
+    dimensions = metadata.dimensions
+    labels = 0
+    for dimension in dimensions:
+        members = dimension.members
+        labels += len(members.en or []) + len(members.fr or [])
+    return {"dimensions": len(dimensions), "member_labels": labels}
+
+
+def read_lazy_fields(metadata: pyivt.IvtMetadata) -> dict[str, int]:
+    counts = read_dimensions(metadata)
+    read_fields(metadata, LAZY_FIELDS[1:])
+    return counts
+
+
+def extract_metadata_with_pyivt(path: Path) -> tuple[pyivt.IvtMetadata, dict[str, int]]:
+    metadata = open_summary(path)
+    return metadata, read_lazy_fields(metadata)
 
 
 def convert_to_arrow_with_pyivt(path: Path) -> pa.Table:

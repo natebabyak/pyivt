@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- [Metadata benchmarks](docs/benchmarks/metadata-read.md) measure summary and member label reads separately for IVT and ZIP paths. Regression tests check that metadata reads decode no cell values.
 - `to_arrow(status_codes=True)` and `iter_batches(status_codes=True)` add an `int16` column, `status_code`, that says why a cell is missing. It is 0 for a published value, the `MissingValue.code` of a reason that the file states, or -1 for a missing cell without a stated reason. Beyond 20/20 shows the same symbol for -1 and 1.
 - `to_arrow(footnotes=True)` and `iter_batches(footnotes=True)` add a `list<uint16>` column, `footnote_numbers`, with the `Footnote.number` of each footnote on a cell.
 - `MissingValue.stored` is `False` for Beyond's built-in "Default Missing Value" entry and `True` for an entry that the file stores.

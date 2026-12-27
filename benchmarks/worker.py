@@ -75,17 +75,57 @@ def main() -> None:
             arrow_version=adapter.arrow_version,
         )
     elif backend == "pyivt":
+        from pyivt import IvtMetadata, _native
+
         from benchmarks.adapters import (
+            LAZY_FIELDS,
             convert_to_arrow_with_pyivt,
             extract_metadata_with_pyivt,
+            open_summary,
+            read_dimensions,
         )
 
         version = importlib.metadata.version("pyivt")
         runtime = platform.python_version()
-        if operation == "metadata":
+
+        before_bytes = before_ops = 0
+
+        def describe_metadata(result: tuple[IvtMetadata, dict]) -> dict:
+            metadata, counts = result
+            bytes_read, read_ops, _, _ = metadata._io_metrics()
+            return {
+                **counts,
+                "product_id": metadata.product_id,
+                "bytes_read": bytes_read - before_bytes,
+                "read_ops": read_ops - before_ops,
+                "value_pages_decoded": _native._value_pages_decoded(),
+                "loaded_fields": [
+                    name for name in LAZY_FIELDS if metadata._loaded(name)
+                ],
+            }
+
+        if operation in ("summary", "summary-repeat"):
+            if operation == "summary-repeat":
+                open_summary(path)
+            measure(
+                lambda: (open_summary(path), {}),
+                describe_metadata,
+                backend_version=version,
+                runtime=runtime,
+            )
+        elif operation == "lazy":
+            metadata = open_summary(path)
+            before_bytes, before_ops, _, _ = metadata._io_metrics()
+            measure(
+                lambda: (metadata, read_dimensions(metadata)),
+                describe_metadata,
+                backend_version=version,
+                runtime=runtime,
+            )
+        elif operation == "metadata":
             measure(
                 lambda: extract_metadata_with_pyivt(path),
-                lambda result: {"dimensions": len(result.dimensions)},
+                describe_metadata,
                 backend_version=version,
                 runtime=runtime,
             )

@@ -220,11 +220,12 @@ class IvtMetadata:
     """Read-only table metadata, obtained from Ivt.metadata.
 
     Summary properties are available after open(). Dimensions, geographies,
-    footnotes and missing_values are loaded on first access and cached. Accessing
-    these lazy properties may raise pyivt.IvtError if metadata cannot be read or
-    parsed. Returned lists and nested objects are snapshots; modifying a Python
-    list does not update the reader or source file. Optional fields use None
-    when unavailable. Instances cannot be constructed directly.
+    footnotes and missing_values are parsed on first access and cached. No
+    metadata property decodes cell values. Accessing the lazy properties may
+    raise pyivt.IvtError if metadata cannot be parsed. Returned lists and nested
+    objects are snapshots. Modifying a list does not update the reader or source
+    file. Optional fields use None when unavailable. Instances cannot be
+    constructed directly.
 
     ```python
     import pyivt
@@ -572,10 +573,10 @@ def open(
 
     ### Notes
 
-    Paths use selective metadata reads. Keep the file available and unchanged:
-    the first export reads its full contents. Lazy metadata properties
-    may read additional ranges. Immutable `bytes` are shared with the reader,
-    not copied. Mutable contents such as a bytearray are copied once when
+    Paths use selective metadata reads. Keep the file available and unchanged
+    because each export accesses it again. Lazy metadata properties parse
+    records that open() already read, without more file access. The reader
+    shares immutable `bytes`. Mutable contents such as a bytearray are copied when
     opened, so later changes do not affect the reader. This function does
     not fetch URLs or decompress archives. Exceptions raised by a supplied
     read(), __fspath__() or __bytes__() method may also propagate.
