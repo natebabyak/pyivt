@@ -1,5 +1,7 @@
 # Build abi3 wheels + sdist, smoke-test every one of them on its own OS and
-# architecture, and publish to PyPI on version tags only if all of them pass.
+# architecture, check its Arrow exports against the independent references in
+# tests/test_reference_exports.py, and publish to PyPI on version tags only if
+# all of them pass.
 # Configure a Trusted Publisher on PyPI for this repo/workflow before the first tag.
 #
 # Supported Python: 3.11 (the abi3 floor, abi3-py311 in Cargo.toml) through
@@ -15,6 +17,13 @@ on:
 
 permissions:
   contents: read
+
+env:
+  # Clearing pythonpath and conftest.py tests the installed package, not the
+  # checkout, with no dependencies beyond pytest and pyarrow.
+  REFERENCE_GATE: >-
+    -m pytest -o pythonpath= --noconftest -p no:cacheprovider
+    tests/test_reference_exports.py
 
 jobs:
   linux:
@@ -110,8 +119,8 @@ jobs:
 
   # Install each built wheel on the OS and architecture it targets, on the
   # lowest and newest supported Python, and run scripts/smoke_test_wheel.py
-  # (open a fixture, to_arrow(), to_member_table()). Publishing needs every
-  # combination to pass.
+  # (open a fixture, to_arrow(), to_member_table()) and the reference gate.
+  # Publishing needs every combination to pass.
   smoke-wheels:
     name: smoke (${{ matrix.wheel.artifact }}, Python ${{ matrix.python }})
     needs: [linux, windows, macos]
@@ -157,21 +166,23 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
 
-      - name: Install wheel and smoke-test
+      - name: Install wheel, smoke-test and check references
         if: ${{ !matrix.wheel.alpine }}
         run: |
           python -m venv "$RUNNER_TEMP/venv"
           if [[ "$RUNNER_OS" == Windows ]]; then py="$RUNNER_TEMP/venv/Scripts/python"; else py="$RUNNER_TEMP/venv/bin/python"; fi
-          "$py" -m pip install --only-binary :all: dist/*.whl
+          "$py" -m pip install --only-binary :all: dist/*.whl pytest
           "$py" -I scripts/smoke_test_wheel.py tests/fixtures/98100018-paged.ivt ${{ steps.args.outputs.expect }}
+          "$py" -I ${{ env.REFERENCE_GATE }}
 
-      - name: Install wheel and smoke-test (Alpine)
+      - name: Install wheel, smoke-test and check references (Alpine)
         if: ${{ matrix.wheel.alpine }}
         run: |
           docker run --rm -v "$PWD:/src" -w /src python:${{ matrix.python }}-alpine sh -ec '
             python -m venv /tmp/venv
-            /tmp/venv/bin/python -m pip install --only-binary :all: dist/*.whl
+            /tmp/venv/bin/python -m pip install --only-binary :all: dist/*.whl pytest
             /tmp/venv/bin/python -I scripts/smoke_test_wheel.py tests/fixtures/98100018-paged.ivt ${{ steps.args.outputs.expect }}
+            /tmp/venv/bin/python -I ${{ env.REFERENCE_GATE }}
           '
 
   # Build the sdist from source on the lowest and newest Pythons (pyo3 0.23
@@ -199,11 +210,12 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
 
-      - name: Build from sdist and smoke-test
+      - name: Build from sdist, smoke-test and check references
         run: |
           python -m venv "$RUNNER_TEMP/venv"
-          "$RUNNER_TEMP/venv/bin/python" -m pip install --only-binary pyarrow dist/*.tar.gz
+          "$RUNNER_TEMP/venv/bin/python" -m pip install --only-binary pyarrow dist/*.tar.gz pytest
           "$RUNNER_TEMP/venv/bin/python" -I scripts/smoke_test_wheel.py tests/fixtures/98100018-paged.ivt
+          "$RUNNER_TEMP/venv/bin/python" -I ${{ env.REFERENCE_GATE }}
 
   publish:
     name: Publish to PyPI

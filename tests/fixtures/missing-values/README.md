@@ -10,6 +10,12 @@ the CSV hashes and the selected coordinates.
 cell that the CSV shows as a symbol, as 1-based geography rows and 1-based
 columns. Every other cell of the export is a number.
 
+`00060208.ivt`, `EDDTAB39.ivt` and `98100017.ivt` are unmodified copies of the
+inputs, checked in so that the release gate in `tests/test_reference_exports.py`
+runs without a download. Between them, the exports show a missing cell beside
+real zeros, missing cells stored as 0.0, and missing cells with a stated reason.
+`tests/test_missing_values.py` covers 98100015, whose 16 MB IVT stays a download.
+
 No value here comes from pyivt. See
 [the investigation](../../../docs/investigations/missing-values.md).
 
