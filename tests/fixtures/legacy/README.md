@@ -6,6 +6,9 @@ The CSVs and JSON files here were generated independently of pyivt by
 published source sizes/MD5s, and acquired SHA-256 identities are pinned in
 [`tests/corpus/legacy.json`](../../corpus/legacy.json). The IVT bytes remain
 downloaded development inputs in `data/`, following the corpus policy.
+`tb611996.ivt` and `PROVSIC3.ivt` are also checked in here, unmodified, because
+the release gate in `tests/test_reference_exports.py` must run without a
+download. They cover a deleted member and a sparsely allocated axis.
 
 Each `NAME.csv.gz` contains the complete coordinate-keyed grid emitted by
 `canivt::read_ivt()`, including the value, symbol, and status columns. Each

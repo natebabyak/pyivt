@@ -400,8 +400,9 @@ pyright in CI.
 ## Supported platforms
 
 pyivt publishes one abi3 wheel per platform, which installs on CPython 3.11
-and every later version. Each wheel is installed and smoke-tested on its own
-platform on Python 3.11 and 3.15 before release. The test suite runs on
+and every later version. Before release, each wheel is installed on its own
+platform on Python 3.11 and 3.15, and its Arrow exports are compared with
+Statistics Canada CSVs and Beyond 20/20 exports. The test suite runs on
 Linux, Windows and macOS with Python 3.11, 3.14 and 3.15.
 
 | OS | Architectures | Wheel tag |

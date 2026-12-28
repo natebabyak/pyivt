@@ -87,6 +87,23 @@ from the operating system's cache before every round. See the
 boundaries and cache conditions. `benchmarks/test_arrow.py` measures exports.
 The optional `canivt` backend needs R.
 
+### Reference gate
+
+`tests/test_reference_exports.py` compares Arrow exports with checked-in official
+StatCan CSVs and Beyond 20/20 exports: dimension positions, values and nulls. It
+also checks that selections and concatenated batches match the full table. It
+needs no download and takes a few seconds:
+
+```sh
+uv run pytest tests/test_reference_exports.py
+```
+
+CI runs it with the other tests. `release.yml` runs it against every built wheel
+and the sdist, and publishes nothing if it fails. To add a table, check in the
+IVT and its reference, and pin both hashes in `REFERENCES`. Never take an
+expected value from pyivt. Keep the tables small; larger ones belong in the
+[held-out corpus](tests/corpus/README.md).
+
 ## Lint
 
 CI runs all of these and fails on any warning:
